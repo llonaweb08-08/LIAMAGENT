@@ -909,6 +909,9 @@ test('bridge endpoint security and actions', async (t) => {
     const page = await dashboardGet('/dashboard', { cookie: dashboardCookie });
     assert.equal(page.status, 200);
     assert.match(page.text, /liam \/\/ control/);
+    assert.match(page.text, /id="headCanvas"/);
+    assert.match(page.text, /data-screen="forge"/);
+    assert.doesNotMatch(page.text, /data-screen="control"/);
     const csp = String(page.headers['content-security-policy']);
     assert.match(csp, /script-src 'nonce-/);
     assert.match(csp, /connect-src 'self'/);
@@ -958,6 +961,7 @@ test('bridge endpoint security and actions', async (t) => {
     assert.equal(state.status, 200);
     assert.equal(state.json.ok, true);
     assert.equal(state.json.botPhone, bridge.dashboardStatePayload().botPhone);
+    assert.equal(state.json.relinking, false);
     assert.ok(['online', 'offline', 'agent-down', 'unlinked'].includes(state.json.mode));
 
     const logs = await dashboardGet('/dashboard/logs?limit=5', { cookie: dashboardCookie });
@@ -1017,6 +1021,11 @@ test('bridge endpoint security and actions', async (t) => {
     const bad = await dashboardPost('/dashboard/pair', { phone: '12' });
     assert.equal(bad.status, 400);
     assert.match(bad.json.error, /full international number/);
+
+    const badRelink = await dashboardPost('/dashboard/pair', { phone: '12', relink: true });
+    assert.equal(badRelink.status, 400);
+    assert.match(badRelink.json.error, /full international number/);
+    assert.equal(bridge.isRelinking(), false);
   });
 
   await t.test('dashboard exec validates the command before touching the box', async () => {

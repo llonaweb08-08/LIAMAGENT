@@ -334,6 +334,9 @@ let pairingError = "";
 let authAt = 0;
 let pairingInFlight = null;
 let pairingEpoch = 0;
+// A re-link is a destructive move: wipe the current login, then request a code
+// for the new phone in the background so the dashboard request does not hang.
+let relinking = false;
 
 // The one live Baileys socket. `connecting` covers the async gap while a new
 // socket is being created; `sockReadyForPairing` becomes true only after
@@ -3429,6 +3432,7 @@ function dashboardStatePayload() {
     lastPairAt: lastPairAt || null,
     lastPairCode: lastPairCode ? formatPairCode(lastPairCode) : null,
     pairingError: pairingError || "",
+    relinking,
     config: {
       image: !!process.env.GOOGLE_API_KEY,
       voice: true,
@@ -4527,6 +4531,34 @@ const server = http.createServer(async (req, res) => {
   if (req.method === "POST" && pathname === "/dashboard/pair") {
     return dashboardPost(req, res, url, async (data) => {
       const phone = String(data.phone || "").replace(/\D/g, "");
+      // Validate before any background work so the owner gets an immediate,
+      // specific error instead of a silent failure in a detached task.
+      if (!/^\d{7,15}$/.test(phone)) {
+        throw new BadRequest("phone must be the full international number, digits only (e.g. 447881161023)");
+      }
+      const wantsRelink = data.relink === true || data.relink === "true";
+      if (wantsRelink && (waState === "ready" || registered)) {
+        if (relinking) throw new BadRequest("a re-link is already in progress");
+        relinking = true;
+        pairingError = "";
+        console.log("info: dashboard re-link requested");
+        // Detach: resetWhatsApp stops the agent and wipes the profile, then
+        // requestPairing waits for the fresh socket. The dashboard polls
+        // /dashboard/state and shows the code as soon as it exists.
+        void (async () => {
+          try {
+            await resetWhatsApp("owner is linking a new phone", { wipe: true });
+            await requestPairing(phone);
+          } catch (e) {
+            const msg = String(e && e.message ? e.message : e).split("\n")[0].slice(0, 240);
+            pairingError = msg || "could not start the re-link";
+            console.log("warn: dashboard re-link failed:", msg);
+          } finally {
+            relinking = false;
+          }
+        })();
+        return { relinking: true };
+      }
       console.log("info: dashboard pairing code requested");
       const code = await requestPairing(phone);
       return { code: formatPairCode(code), requestedAt: lastPairAt || Date.now() };
@@ -4754,7 +4786,7 @@ module.exports = {
   sync, pythonBin, sanitizeChromeLocks: sync.sanitizeChromeLocks,
   statusPayload, TEMP, tempDecision, sweepTemp, _setState: setWaState,
   stopAgent, initializeWhatsApp, hasSessionData, requestPairing, instaboxExec,
-  setAgentOffline, isAgentOffline: () => agentOffline, dashboardStatePayload,
+  setAgentOffline, isAgentOffline: () => agentOffline, isRelinking: () => relinking, dashboardStatePayload,
   pendingPerms, pendingTools, PAIR_TOKEN, ownerIdsInGroup, sendApprovalPrompt,
   createToolApproval, executeToolApproval, handleApprovalCommand, createPermissionRequest,
   dmAllowed, setDmOpen, rememberKnownMember, knownMembers,

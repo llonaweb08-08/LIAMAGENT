@@ -96,30 +96,53 @@ p{margin:0}
 .pill.live::before{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);
   box-shadow:0 0 8px var(--accent);animation:pulse 1.8s infinite}
 
-/* ---------- core reactor ---------- */
-.stage{display:flex;flex-direction:column;align-items:center;gap:.85rem;padding:1.15rem 1rem .95rem;overflow:hidden}
-.reactor{position:relative;width:min(58vw,238px);aspect-ratio:1;display:grid;place-items:center;margin:.15rem 0}
-.ring{position:absolute;border-radius:50%;border:1px solid var(--line2)}
-.ring.r1{inset:0;border-top-color:var(--state);border-right-color:transparent;animation:spin 9s linear infinite;opacity:.9}
-.ring.r2{inset:9%;border-bottom-color:var(--state);border-left-color:transparent;animation:spin 6.5s linear infinite reverse;opacity:.7}
-.ring.r3{inset:19%;border:1px dashed var(--line2);animation:spin 24s linear infinite;opacity:.6}
-.core{position:relative;width:46%;aspect-ratio:1;border-radius:50%;display:grid;place-content:center;text-align:center;
-  background:radial-gradient(circle at 50% 45%,rgba(94,234,212,.16),rgba(5,7,10,.93) 68%);
-  border:1px solid rgba(94,234,212,.28);
-  box-shadow:0 0 40px rgba(94,234,212,.12),inset 0 0 28px rgba(94,234,212,.06)}
-body.mode-offline .core{background:radial-gradient(circle at 50% 45%,rgba(251,191,36,.15),rgba(5,7,10,.93) 68%);
-  border-color:rgba(251,191,36,.3);box-shadow:0 0 40px rgba(251,191,36,.1),inset 0 0 28px rgba(251,191,36,.05)}
-body.mode-down .core{background:radial-gradient(circle at 50% 45%,rgba(248,113,113,.15),rgba(5,7,10,.93) 68%);
-  border-color:rgba(248,113,113,.3);box-shadow:0 0 40px rgba(248,113,113,.1),inset 0 0 28px rgba(248,113,113,.05)}
-body.mode-unlinked .core{background:radial-gradient(circle at 50% 45%,rgba(107,127,140,.12),rgba(5,7,10,.93) 68%);
-  border-color:rgba(107,127,140,.3);box-shadow:none}
-.core-name{font-family:var(--sans);font-size:1.05rem;letter-spacing:.34em;text-transform:uppercase;
-  color:var(--text);padding-left:.34em}
-.core-state{margin-top:.22rem;font-size:.51rem;letter-spacing:.24em;text-transform:uppercase;color:var(--state)}
-.scan{position:absolute;inset:6%;border-radius:50%;overflow:hidden;pointer-events:none}
+/* ---------- core hologram ---------- */
+.stage{display:flex;flex-direction:column;align-items:center;gap:.65rem;padding:1rem .8rem .9rem;overflow:hidden}
+.reactor{position:relative;width:min(84vw,330px);aspect-ratio:1;display:grid;place-items:center;margin:.1rem 0;
+  touch-action:none;cursor:grab;user-select:none;-webkit-user-select:none;outline:none}
+.reactor:active{cursor:grabbing}
+.reactor:focus-visible{outline:1px solid var(--accent);outline-offset:4px}
+.reactor::before{content:"";position:absolute;inset:6%;border-radius:50%;pointer-events:none;
+  background:radial-gradient(circle at 50% 42%,rgba(94,234,212,.14),rgba(94,234,212,.035) 46%,transparent 68%);
+  filter:blur(9px);opacity:.9}
+.head-canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+.hud-ring{position:absolute;left:50%;bottom:3.5%;width:72%;height:13%;transform:translateX(-50%);
+  border-radius:50%;border:1px solid var(--state);opacity:.24;pointer-events:none;
+  box-shadow:0 0 26px var(--state),inset 0 0 18px rgba(94,234,212,.06)}
+.hud-ring::after{content:"";position:absolute;inset:18% 8%;border-radius:50%;
+  border:1px dashed var(--state);opacity:.32}
+.scan{position:absolute;inset:4%;border-radius:50%;overflow:hidden;pointer-events:none;
+  -webkit-mask-image:radial-gradient(circle at 50% 45%,#000 45%,transparent 74%);
+  mask-image:radial-gradient(circle at 50% 45%,#000 45%,transparent 74%)}
 .scan::before{content:"";position:absolute;left:0;right:0;height:2px;
-  background:linear-gradient(90deg,transparent,var(--state),transparent);opacity:.5;
-  animation:scan 3.4s ease-in-out infinite}
+  background:linear-gradient(90deg,transparent,var(--state),transparent);opacity:.34;
+  animation:scan 4.2s ease-in-out infinite}
+.head-tag{position:absolute;left:50%;bottom:.5%;transform:translateX(-50%);text-align:center;pointer-events:none;
+  padding:.35rem 1rem .1rem;background:linear-gradient(180deg,transparent,rgba(5,7,10,.84) 55%)}
+.core-name{font-family:var(--sans);font-size:.92rem;letter-spacing:.34em;text-transform:uppercase;
+  color:var(--text);padding-left:.34em}
+.core-state{margin-top:.18rem;font-size:.49rem;letter-spacing:.24em;text-transform:uppercase;color:var(--state)}
+.tap-hint{margin:0;font-size:.52rem;letter-spacing:.16em;text-transform:uppercase;color:var(--faint);
+  text-align:center;transition:color .2s}
+.stage.is-armed .tap-hint{color:var(--accent)}
+.core-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.4rem;width:100%;
+  max-height:0;opacity:0;overflow:hidden;transform:translateY(-6px);
+  transition:max-height .28s ease,opacity .2s ease,transform .28s ease}
+.stage.is-armed .core-actions{max-height:80px;opacity:1;transform:none;margin:.05rem 0 .15rem}
+.core-action{appearance:none;background:var(--panel);border:1px solid var(--line);color:var(--text);
+  font:inherit;padding:.5rem .35rem;min-height:52px;cursor:pointer;display:flex;flex-direction:column;
+  align-items:center;justify-content:center;gap:.18rem;transition:border-color .15s,background .15s}
+.core-action span{font-size:.57rem;letter-spacing:.13em;text-transform:uppercase}
+.core-action small{font-size:.47rem;letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.core-action.danger{border-color:rgba(248,113,113,.35)}
+.core-action.warn{border-color:rgba(251,191,36,.35)}
+.core-action.solid{border-color:rgba(94,234,212,.35)}
+.core-action:active{transform:translateY(1px)}
+.core-action:focus-visible{outline:1px solid var(--accent);outline-offset:2px}
+.core-action:disabled{opacity:.4;cursor:not-allowed}
+.core-action.danger:not(:disabled):hover{background:rgba(248,113,113,.08)}
+.core-action.warn:not(:disabled):hover{background:rgba(251,191,36,.08)}
+.core-action.solid:not(:disabled):hover{background:rgba(94,234,212,.08)}
 .stage-copy{text-align:center}
 .stage-copy h1{margin-top:.15rem}
 .eq{display:flex;align-items:flex-end;gap:3px;height:26px;width:100%;max-width:280px;opacity:.9}
@@ -141,9 +164,20 @@ body.is-quiet .eq i{animation-play-state:paused;height:3px;opacity:.18}
 .probe-row{display:flex;align-items:center;justify-content:space-between;gap:.6rem}
 .probe-name{margin:0;font-size:.78rem;letter-spacing:.08em;text-transform:uppercase}
 .probe-sub{margin:.1rem 0 0;font-size:.56rem;letter-spacing:.1em;color:var(--faint);text-transform:uppercase}
-.probe-out{margin:.5rem 0 0;padding:.5rem;background:#05070a;border:1px solid var(--line);
-  font-size:.65rem;line-height:1.5;color:var(--dim);max-height:9rem;overflow:auto;
-  white-space:pre-wrap;word-break:break-word}
+.probe-out{margin:.5rem 0 0;padding:.55rem .6rem;background:#05070a;border:1px solid var(--line);
+  font-size:.68rem;line-height:1.55;color:var(--text);overflow:hidden}
+.probe-say{margin:0;white-space:pre-wrap;word-break:break-word}
+.probe-say.is-bad{color:#fca5a5}
+.probe-say.is-warn{color:#fde68a}
+.probe-raw{margin-top:.5rem}
+.probe-raw summary{cursor:pointer;color:var(--dim);font-size:.55rem;letter-spacing:.14em;
+  text-transform:uppercase;list-style:none;display:flex;align-items:center;gap:.3rem}
+.probe-raw summary::-webkit-details-marker{display:none}
+.probe-raw summary::before{content:"▸";font-size:.7rem;color:var(--accent)}
+.probe-raw[open] summary::before{content:"▾"}
+.probe-raw pre{margin:.4rem 0 0;padding:.5rem;background:#05070a;border:1px solid var(--line);
+  max-height:10rem;overflow:auto;white-space:pre-wrap;word-break:break-word;
+  font-size:.6rem;line-height:1.45;color:var(--dim)}
 
 /* ---------- buttons and fields ---------- */
 .btn{appearance:none;border:1px solid var(--line2);background:transparent;color:var(--text);font:inherit;
@@ -217,22 +251,16 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
   text-transform:uppercase;color:var(--dim)}
 .shell-meta select{width:auto;padding:.35rem .4rem;font-size:.7rem}
 
-/* ---------- control ---------- */
-.mode-panel{overflow:hidden}
-.mode-panel h2{font-size:1.55rem;letter-spacing:.14em;color:var(--state)}
-.mode-line{height:2px;background:var(--line);margin-top:.9rem;overflow:hidden}
-.mode-line i{display:block;height:100%;width:10%;background:var(--state);transition:width .4s ease}
-.action-list{display:grid;gap:.6rem}
-.action{border:1px solid var(--line);background:var(--panel);padding:.85rem}
-.action-head{display:flex;align-items:center;justify-content:space-between;gap:.5rem;margin-bottom:.35rem}
-.action-tag{font-size:.57rem;letter-spacing:.18em;text-transform:uppercase;padding:.18rem .4rem;
-  border:1px solid currentColor}
-.action-tag.danger{color:var(--danger)}
-.action-tag.warn{color:var(--warn)}
-.action-tag.ok{color:var(--accent)}
-.action p{margin:.2rem 0 .7rem;color:var(--dim);font-size:.72rem;line-height:1.55}
-.action .btn{width:100%}
-.action-state{font-size:.55rem;letter-spacing:.12em;text-transform:uppercase;color:var(--faint)}
+/* ---------- forge placeholder ---------- */
+.forge-panel{text-align:center;padding:1.5rem 1rem}
+.forge-mark{position:relative;width:92px;height:92px;margin:1.1rem auto .9rem;display:grid;place-items:center}
+.forge-mark svg{width:100%;height:100%;color:var(--line2);opacity:.9}
+.forge-mark::after{content:"";position:absolute;inset:16%;border-radius:50%;
+  background:radial-gradient(circle,rgba(94,234,212,.09),transparent 70%)}
+.forge-list{display:grid;gap:0;margin:1.1rem 0 0;padding:0;list-style:none;text-align:left}
+.forge-list li{border-top:1px solid var(--line);padding:.55rem 0;color:var(--dim);
+  font-size:.7rem;line-height:1.55}
+.forge-list li b{color:var(--text);font-weight:600}
 
 /* ---------- dock ---------- */
 .dock{position:fixed;left:0;right:0;bottom:0;z-index:30;display:grid;grid-template-columns:repeat(5,1fr);
@@ -312,17 +340,31 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
 
   <!-- ================= CORE ================= -->
   <section class="screen is-active" data-screen="core">
-    <div class="stage panel">
-      <div class="reactor" id="reactor">
-        <div class="ring r1"></div>
-        <div class="ring r2"></div>
-        <div class="ring r3"></div>
-        <div class="scan"></div>
-        <div class="core">
+    <div class="stage panel" id="stage">
+      <div class="reactor" id="reactor" role="button" tabindex="0" aria-expanded="false"
+           aria-label="tap to open agent controls, drag to turn the hologram">
+        <canvas id="headCanvas" class="head-canvas" aria-hidden="true"></canvas>
+        <div class="hud-ring" aria-hidden="true"></div>
+        <div class="scan" aria-hidden="true"></div>
+        <div class="head-tag">
           <span class="core-name">liam</span>
           <span class="core-state" id="coreState">booting</span>
         </div>
       </div>
+      <p class="tap-hint" id="tapHint">tap the head for controls · drag to turn</p>
+
+      <div class="core-actions" id="coreActions" aria-hidden="true">
+        <button class="core-action danger" type="button" data-confirm="stop_agent">
+          <span>hard stop</span><small id="stopState">—</small>
+        </button>
+        <button class="core-action warn" type="button" data-confirm="offline">
+          <span>offline</span><small id="offlineState">—</small>
+        </button>
+        <button class="core-action solid" type="button" data-confirm="start_agent">
+          <span>power up</span><small id="powerState">—</small>
+        </button>
+      </div>
+
       <div class="stage-copy">
         <p class="kicker">system state</p>
         <h1 id="stateTitle">initialising</h1>
@@ -351,15 +393,15 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
           <div><p class="probe-name">browser</p><p class="probe-sub">instabox / chromium</p></div>
           <button class="btn ghost" type="button" data-run-probe="browser">run</button>
         </div>
-        <pre class="probe-out" id="probe-browser">idle</pre>
+        <div class="probe-out" id="probe-browser">idle</div>
       </div>
 
       <div class="probe" data-probe="brains">
         <div class="probe-row">
-          <div><p class="probe-name">brains</p><p class="probe-sub">key index + reason only</p></div>
+          <div><p class="probe-name">brains</p><p class="probe-sub">key health, never key values</p></div>
           <button class="btn ghost" type="button" data-run-probe="brains">run</button>
         </div>
-        <pre class="probe-out" id="probe-brains">idle</pre>
+        <div class="probe-out" id="probe-brains">idle</div>
       </div>
 
       <div class="probe" data-probe="voice">
@@ -367,7 +409,7 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
           <div><p class="probe-name">voice</p><p class="probe-sub">free engine / no message</p></div>
           <button class="btn ghost" type="button" data-run-probe="voice">run</button>
         </div>
-        <pre class="probe-out" id="probe-voice">idle</pre>
+        <div class="probe-out" id="probe-voice">idle</div>
       </div>
     </div>
   </section>
@@ -379,7 +421,7 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
         <div><p class="kicker">whatsapp</p><h2>device link</h2></div>
         <span class="pill" id="linkPill">unlinked</span>
       </div>
-      <p class="sub">request a pairing code, then type it on the bot phone. this links the bridge to your whatsapp account, not a random device.</p>
+      <p class="sub">request a pairing code, then type it on the bot phone. if liam is already linked, you can move it to a different phone here.</p>
 
       <label class="field" for="phone">
         <span>bot number · digits only</span>
@@ -465,33 +507,32 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     </div>
   </section>
 
-  <!-- ================= CONTROL ================= -->
-  <section class="screen" data-screen="control">
-    <div class="panel mode-panel">
-      <p class="kicker">agent</p>
-      <h2 id="modeTitle">unknown</h2>
-      <p class="sub" id="modeSub">reading state…</p>
-      <div class="mode-line"><i id="modeBar"></i></div>
-    </div>
+  <!-- ================= FORGE ================= -->
+  <section class="screen" data-screen="forge">
+    <div class="panel forge-panel">
+      <div class="panel-head">
+        <div><p class="kicker">reserved</p><h2>forge</h2></div>
+        <span class="pill">not connected</span>
+      </div>
 
-    <div class="action-list">
-      <article class="action">
-        <div class="action-head"><span class="action-tag danger">hard stop</span><span class="action-state" id="stopState">—</span></div>
-        <p>kills the agent process now and clears a stuck turn. use offline below to keep it down.</p>
-        <button class="btn danger" type="button" data-confirm="stop_agent">hard stop</button>
-      </article>
+      <div class="forge-mark" aria-hidden="true">
+        <svg viewBox="0 0 100 100" fill="none" stroke="currentColor" stroke-width="1.4">
+          <path d="M50 8 84 28v44L50 92 16 72V28z"/>
+          <path d="M50 26 70 37v22L50 70 30 59V37z"/>
+          <path d="M50 8v18M84 28 70 37M84 72 70 59M50 92V70M16 72l14-13M16 28l14 9"/>
+          <circle cx="50" cy="48" r="3"/>
+        </svg>
+      </div>
 
-      <article class="action">
-        <div class="action-head"><span class="action-tag warn">offline</span><span class="action-state" id="offlineState">—</span></div>
-        <p>kills the agent and tells the watchdog to stay down. whatsapp stays linked; the bridge stays up.</p>
-        <button class="btn warn" type="button" data-confirm="offline">go offline</button>
-      </article>
+      <p class="sub">this screen is reserved for the engineering model. it is not connected yet.</p>
+      <p class="fine">nothing on this screen can run commands, read the repo, or touch the live service.</p>
 
-      <article class="action">
-        <div class="action-head"><span class="action-tag ok">power up</span><span class="action-state" id="powerState">—</span></div>
-        <p>clears the offline marker and respawns the agent immediately. no rescan, no container restart.</p>
-        <button class="btn solid" type="button" data-confirm="start_agent">power up</button>
-      </article>
+      <ul class="forge-list">
+        <li><b>read</b> — inspect the repo, logs, tests, and running state.</li>
+        <li><b>propose</b> — write a patch and a test plan for the owner to review.</li>
+        <li><b>verify</b> — run checks in an isolated box, never on the live session.</li>
+        <li><b>deploy</b> — only after explicit owner approval, with an audit trail.</li>
+      </ul>
     </div>
   </section>
 
@@ -514,9 +555,9 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 5h16v14H4z"/><path d="M7 9l3 3-3 3M12 15h4"/></svg>
     <span>shell</span>
   </button>
-  <button type="button" data-tab="control">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 3v8"/><path d="M6.4 6.4a8 8 0 1 0 11.2 0"/></svg>
-    <span>control</span>
+  <button type="button" data-tab="forge">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M12 2l8 4.6v9.2L12 22l-8-6.2V6.6z"/><path d="M12 7l4 2.3v4.6L12 16l-4-2.1V9.3z"/></svg>
+    <span>forge</span>
   </button>
 </nav>
 
@@ -557,6 +598,8 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     histIdx: 0,
     toastTimer: null
   };
+
+  var head = null;
 
   function setText(el, v) {
     if (!el) return;
@@ -622,7 +665,8 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     });
     window.scrollTo(0, 0);
     if (name === 'logs') refreshLogs();
-    if (name === 'link' || name === 'control') refreshState();
+    if (name === 'link') refreshState();
+    if (head) head.setActive(name === 'core');
   }
 
   function toast(msg, kind) {
@@ -643,6 +687,7 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
   function applyState(d) {
     S.data = d;
     var mode = MODES[d.mode] ? d.mode : 'unlinked';
+    var relinking = !!d.relinking;
     document.body.classList.remove('mode-online', 'mode-offline', 'mode-down', 'mode-unlinked');
     document.body.classList.add(
       mode === 'online' ? 'mode-online' :
@@ -650,9 +695,9 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
       mode === 'unlinked' ? 'mode-unlinked' : 'mode-down');
     document.body.classList.toggle('is-quiet', mode !== 'online');
 
-    setText($('#hudState'), MODES[mode].label);
+    setText($('#hudState'), relinking ? 'relinking' : MODES[mode].label);
     setText($('#hudSub'), (d.waState || '?') + ' · ' + (d.agentRunning ? 'agent up' : 'agent down'));
-    setText($('#coreState'), MODES[mode].label);
+    setText($('#coreState'), relinking ? 'relinking' : MODES[mode].label);
     setText($('#stateTitle'), MODES[mode].title);
 
     var bits = [];
@@ -671,19 +716,25 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     setText($('#tApprovals'), (d.pendingToolApprovals || 0) + (d.pendingGroupPermissions || 0));
 
     var linked = !!d.linked;
-    setText($('#linkPill'), linked ? 'linked' : 'unlinked');
+    setText($('#linkPill'), relinking ? 'relinking' : linked ? 'linked' : 'unlinked');
+    var linkPill = $('#linkPill');
+    if (linkPill) linkPill.classList.toggle('live', linked && !relinking);
     var pairBtn = $('#pairBtn');
     if (pairBtn) {
-      pairBtn.disabled = linked || S.busy;
-      if (linked) setText(pairBtn, 'account already linked');
+      pairBtn.disabled = relinking || S.busy;
+      if (relinking) setText(pairBtn, 'linking a new phone…');
+      else if (linked) setText(pairBtn, 'link a different phone');
       else if (!S.busy) setText(pairBtn, 'request pairing code');
     }
     var phone = $('#phone');
     if (d.botPhone && phone && !phone.dataset.touched) phone.value = d.botPhone;
 
-    if (linked) {
+    if (relinking) {
       $('#codeWrap').hidden = true;
-      setText($('#linkFine'), 'this bridge is already linked. no pairing code is needed.');
+      setText($('#linkFine'), 'signing out the old phone and preparing a new code. this can take up to a minute.');
+    } else if (linked) {
+      $('#codeWrap').hidden = true;
+      setText($('#linkFine'), 'liam is linked. to move it to another phone, type the new number above and press the button.');
     } else if (d.lastPairCode && d.lastPairAt) {
       showCode(d.lastPairCode, d.lastPairAt);
       setText($('#linkFine'), 'a code was issued ' + fmtAgo(d.lastPairAt) + '. request a new one only after the cooldown.');
@@ -692,14 +743,8 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
       setText($('#linkFine'), 'codes are rate-limited by whatsapp. request one only when the bot phone is ready.');
     }
     if (d.pairingError) showPairError(d.pairingError);
+    else showPairError('');
 
-    setText($('#modeTitle'), MODES[mode].title);
-    var detail = String(d.waDetail || '');
-    var modeSub = MODES[mode].sub;
-    if (detail && detail !== 'linked' && modeSub.indexOf(detail) === -1) modeSub += ' · ' + detail;
-    setText($('#modeSub'), modeSub);
-    var bar = $('#modeBar');
-    if (bar) bar.style.width = mode === 'online' ? '100%' : mode === 'offline' ? '55%' : mode === 'agent-down' ? '28%' : '10%';
     setText($('#stopState'), d.agentRunning ? 'process up' : 'process stopped');
     setText($('#offlineState'), d.agentOffline ? 'marker set' : 'marker clear');
     setText($('#powerState'), d.agentRunning ? 'already up' : 'ready');
@@ -710,6 +755,7 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     var powerBtn = $('[data-confirm="start_agent"]');
     if (powerBtn) powerBtn.disabled = !!d.agentRunning && !d.agentOffline;
 
+    if (head) head.setMode(mode);
     document.title = 'liam // ' + MODES[mode].label;
   }
 
@@ -781,6 +827,11 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     if (S.busy) return;
     var phone = ($('#phone').value || '').replace(/\D/g, '');
     if (!phone) { showPairError('enter the bot number with country code'); return; }
+    if (S.data && S.data.linked) {
+      showPairError('');
+      openSheet('relink');
+      return;
+    }
     showPairError('');
     S.busy = true;
     setBusy($('#pairBtn'), true, 'requesting…');
@@ -880,6 +931,106 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     });
   }
 
+  function clean(v) {
+    return String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, 220);
+  }
+
+  function humanBytes(n) {
+    n = Number(n);
+    if (!isFinite(n) || n <= 0) return '';
+    if (n < 1024) return n + ' bytes';
+    if (n < 1024 * 1024) return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+    return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  }
+
+  function summarizeBrains(p) {
+    var json = p && p.json;
+    if (!json) return { ok: false, text: 'the brain check returned no detail.' };
+    var name = p.brain || Object.keys(json)[0] || 'the brain';
+    var entry = json[name] || json[Object.keys(json)[0]];
+    if (!entry) return { ok: false, text: name + ' returned no detail.' };
+    if (entry.ok === false) {
+      var badReason = clean(entry.reason);
+      return { ok: false, text: name + ' is not responding.' + (badReason ? ' ' + badReason : '') };
+    }
+    var keys = Array.isArray(entry.keys) ? entry.keys : [];
+    if (!keys.length) return { ok: false, text: name + ' answered, but no keys are configured.' };
+    var bad = keys.filter(function (k) { return !k.ok; });
+    var lines = [];
+    if (bad.length) {
+      lines.push(name + ' is working, but ' + bad.length + ' of ' + keys.length + ' keys need attention.');
+      bad.forEach(function (k) {
+        var n = Number(k.index) + 1;
+        var why = clean(k.reason);
+        lines.push('key ' + n + ' is failing' + (why ? ': ' + why : '.'));
+      });
+    } else {
+      lines.push(name + ' is healthy. all ' + keys.length + ' key' + (keys.length === 1 ? '' : 's') + ' responded.');
+    }
+    return { ok: bad.length === 0, warn: bad.length > 0 && bad.length < keys.length, text: lines.join('\n') };
+  }
+
+  function summarizeBrowser(p) {
+    var json = p && p.json;
+    if (!json) return { ok: false, text: 'the browser check returned no detail.' };
+    if (json.ok === false) return { ok: false, text: 'browser automation failed: ' + (clean(json.error) || 'unknown error') };
+    var out = String(json.out || '');
+    var title = (out.match(/^TITLE\s+(.+)$/m) || [])[1];
+    var url = (out.match(/^URL\s+(.+)$/m) || [])[1] || p.target || '';
+    var host = url;
+    try { if (url) host = new URL(url).host; } catch (e) { host = url; }
+    var text = 'browser automation works.';
+    if (title) text += ' ' + (host || 'the page') + ' loaded with the title "' + clean(title) + '".';
+    else if (host) text += ' ' + clean(host) + ' loaded.';
+    else text += ' chromium answered.';
+    return { ok: true, text: text };
+  }
+
+  function summarizeVoice(p) {
+    var json = p && p.json;
+    if (!json) return { ok: false, text: 'the voice check returned no detail.' };
+    if (json.ok === false) return { ok: false, text: 'voice generation failed: ' + (clean(json.error) || 'unknown error') };
+    var bytes = Number(json.bytes);
+    var mime = String(json.mimetype || '');
+    var kind = mime.indexOf('mpeg') !== -1 ? 'mp3' : mime.indexOf('ogg') !== -1 ? 'ogg' : 'audio';
+    var text = 'voice generation works.';
+    if (bytes > 0) text += ' it produced ' + humanBytes(bytes) + ' of ' + kind + ' audio.';
+    else text += ' it produced a voice note.';
+    var engine = clean(json.voice);
+    if (engine) text += ' engine: ' + engine + '.';
+    return { ok: true, text: text };
+  }
+
+  function renderProbe(name, payload) {
+    var out = $('#probe-' + name);
+    if (!out) return;
+    var result;
+    if (!payload) {
+      result = { ok: false, text: 'no result came back.' };
+    } else if (payload.error && !payload.json) {
+      result = { ok: false, text: 'the check failed: ' + (clean(payload.error) || 'unknown error') };
+    } else if (name === 'brains') {
+      result = summarizeBrains(payload);
+    } else if (name === 'browser') {
+      result = summarizeBrowser(payload);
+    } else {
+      result = summarizeVoice(payload);
+    }
+
+    var say = document.createElement('p');
+    say.className = 'probe-say' + (result.warn ? ' is-warn' : result.ok ? '' : ' is-bad');
+    say.textContent = result.text;
+
+    var details = document.createElement('details');
+    details.className = 'probe-raw';
+    var summary = document.createElement('summary');
+    summary.textContent = 'raw result';
+    var pre = document.createElement('pre');
+    pre.textContent = JSON.stringify(payload == null ? {} : payload, null, 2);
+    details.append(summary, pre);
+    out.replaceChildren(say, details);
+  }
+
   function runProbe(name) {
     var out = $('#probe-' + name);
     if (!out) return;
@@ -891,9 +1042,12 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     };
     api(paths[name]).then(function (d) {
       var payload = name === 'browser' ? d.browserProbe : name === 'brains' ? d.brainProbe : d.voiceProbe;
-      out.textContent = JSON.stringify(payload == null ? { ok: false, error: 'no probe result' } : payload, null, 2);
+      renderProbe(name, payload);
     }).catch(function (e) {
-      out.textContent = 'error: ' + e.message;
+      var p = document.createElement('p');
+      p.className = 'probe-say is-bad';
+      p.textContent = 'the check could not run: ' + e.message;
+      out.replaceChildren(p);
     });
   }
 
@@ -912,6 +1066,11 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
       kicker: 'power up', title: 'bring liam back?', cls: 'solid', hold: false,
       body: 'this clears the offline marker and respawns the agent immediately. no rescan, no container restart.',
       label: 'confirm power up'
+    },
+    relink: {
+      kicker: 're-link', title: 'link a different phone?', cls: 'warn', hold: true,
+      body: 'this signs liam out of the current whatsapp account and wipes the local session. then it prepares a new pairing code for the number above.',
+      label: 'hold to re-link'
     }
   };
 
@@ -967,13 +1126,490 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
   function doAction() {
     var action = S.pending;
     if (!action) return;
+    if (action === 'relink') {
+      var phone = ($('#phone').value || '').replace(/\D/g, '');
+      if (!phone) {
+        closeSheet();
+        showPairError('enter the bot number with country code');
+        return;
+      }
+      closeSheet();
+      showPairError('');
+      setArmed(false);
+      setBusy($('#pairBtn'), true, 'linking a new phone…');
+      api('/dashboard/pair', {
+        method: 'POST',
+        body: JSON.stringify({ phone: phone, relink: true })
+      }).then(function (d) {
+        toast(d.relinking ? 're-linking…' : 'pairing code issued');
+        refreshState();
+      }).catch(function (e) {
+        showPairError(e.message);
+        toast('error: ' + e.message, 'err');
+        refreshState();
+      });
+      return;
+    }
     closeSheet();
+    setArmed(false);
     api('/dashboard/action', { method: 'POST', body: JSON.stringify({ action: action }) }).then(function (d) {
       toast(d.msg || 'done');
       refreshState();
     }).catch(function (e) {
       toast('error: ' + e.message, 'err');
     });
+  }
+
+  function setArmed(on) {
+    var stage = $('#stage');
+    if (!stage) return;
+    stage.classList.toggle('is-armed', !!on);
+    var reactor = $('#reactor');
+    if (reactor) reactor.setAttribute('aria-expanded', on ? 'true' : 'false');
+    setText($('#tapHint'), on ? 'tap the head again to hide controls' : 'tap the head for controls · drag to turn');
+    var actions = $('#coreActions');
+    if (actions) actions.setAttribute('aria-hidden', on ? 'false' : 'true');
+  }
+
+  // A procedural point-cloud head. No external assets: everything is generated
+  // here so the dashboard stays self-contained under the page's CSP.
+  function createHead(canvas) {
+    var ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    var reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    var W = 0, H = 0, cx = 0, cy = 0, R = 0;
+    var TAU = Math.PI * 2;
+    var points = [];
+    var wires = [];
+    var color = { r: 94, g: 234, b: 212 };
+    var target = { r: 94, g: 234, b: 212 };
+    var currentMode = 'online';
+    var yaw = -0.34, pitch = 0.06;
+    var vYaw = 0, vPitch = 0;
+    var dragging = false, lastX = 0, lastY = 0, downX = 0, downY = 0, downAt = 0, moved = 0;
+    var idleAt = 0;
+    var bootStart = performance.now();
+    var nextBlink = performance.now() + 2400;
+    var blinkStart = 0;
+    var pulse = 1;
+    var active = true;
+    var raf = 0;
+    var lastFrame = 0;
+    var onTap = null;
+
+    var MODE_COLORS = {
+      online: { r: 94, g: 234, b: 212 },
+      offline: { r: 251, g: 191, b: 36 },
+      'agent-down': { r: 248, g: 113, b: 113 },
+      unlinked: { r: 107, g: 127, b: 140 }
+    };
+
+    function clamp(v, a, b) { return v < a ? a : v > b ? b : v; }
+    function lerp(a, b, t) { return a + (b - a) * t; }
+    function ease(t) { return 1 - Math.pow(1 - t, 3); }
+
+    function resize() {
+      var rect = canvas.getBoundingClientRect();
+      if (rect.width < 10 || rect.height < 10) return;
+      W = Math.round(rect.width);
+      H = Math.round(rect.height);
+      canvas.width = Math.round(W * dpr);
+      canvas.height = Math.round(H * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cx = W / 2;
+      cy = H * 0.43;
+      R = Math.min(W, H) * 0.34;
+    }
+
+    function surface(theta, phi) {
+      var sp = Math.sin(phi), cp = Math.cos(phi);
+      var y = cp * 0.98;
+      var taper = 1 - 0.44 * Math.pow(Math.max(0, -y), 1.35);
+      var x = sp * Math.cos(theta) * 0.78 * taper;
+      var z = sp * Math.sin(theta) * 0.84 * taper;
+      var front = Math.max(0, Math.sin(theta));
+      if (z < 0) z *= 0.94;
+      if (y < -0.12) {
+        var chin = Math.exp(-Math.pow((y + 0.62) / 0.26, 2)) * front;
+        z += 0.075 * chin;
+        y -= 0.02 * chin;
+      }
+      var nose = Math.exp(-Math.pow((theta - Math.PI / 2) / 0.15, 2)) *
+                 Math.exp(-Math.pow((y - 0.02) / 0.26, 2));
+      z += 0.115 * nose;
+      var brow = Math.exp(-Math.pow((theta - Math.PI / 2) / 0.55, 2)) *
+                 Math.exp(-Math.pow((y - 0.23) / 0.08, 2));
+      z += 0.028 * brow;
+      var lips = Math.exp(-Math.pow((theta - Math.PI / 2) / 0.24, 2)) *
+                 Math.exp(-Math.pow((y + 0.30) / 0.075, 2));
+      z += 0.028 * lips;
+      var ex = Math.abs(Math.abs(x) - 0.235);
+      var socket = Math.exp(-Math.pow(ex / 0.10, 2)) *
+                   Math.exp(-Math.pow((y - 0.15) / 0.085, 2)) * front;
+      z -= 0.028 * socket;
+      return { x: x, y: y, z: z };
+    }
+
+    function pushPoint(p, kind, size, glow) {
+      p.kind = kind || 'surface';
+      p.size = size == null ? 1 : size;
+      p.glow = glow == null ? 0.1 : glow;
+      p.bx = (Math.random() - 0.5) * 2.8;
+      p.by = (Math.random() - 0.5) * 2.8;
+      p.bz = (Math.random() - 0.5) * 2.8;
+      p.delay = Math.random() * 0.55;
+      points.push(p);
+      return p;
+    }
+
+    function addEye(side) {
+      var ex = side * 0.235;
+      var ey = 0.145;
+      var ez = 0.772;
+      var w = 0.10;
+      // Almond outline: a lens, not a full ring, so it reads as an eye.
+      for (var i = 0; i <= 10; i++) {
+        var t = i / 10;
+        var p = pushPoint({
+          x: ex + (t - 0.5) * 2 * w,
+          y: ey + Math.sin(t * Math.PI) * 0.032,
+          z: ez - Math.sin(t * Math.PI) * 0.008
+        }, 'eye', 0.8, 0.22);
+        p.anchorY = ey;
+      }
+      for (var j = 10; j >= 0; j--) {
+        var u = j / 10;
+        var q = pushPoint({
+          x: ex + (u - 0.5) * 2 * w,
+          y: ey - Math.sin(u * Math.PI) * 0.024,
+          z: ez - Math.sin(u * Math.PI) * 0.006
+        }, 'eye', 0.75, 0.2);
+        q.anchorY = ey;
+      }
+      for (var k = 0; k < 5; k++) {
+        var pa = (TAU * k) / 5;
+        var r = pushPoint({
+          x: ex + Math.cos(pa) * 0.016,
+          y: ey + Math.sin(pa) * 0.012,
+          z: ez + 0.01
+        }, 'pupil', 1.05, 0.4);
+        r.anchorY = ey;
+      }
+      // A short brow arc above the eye.
+      for (var b = 0; b < 9; b++) {
+        var bt = b / 8;
+        pushPoint({
+          x: ex + (bt - 0.5) * 0.19,
+          y: ey + 0.075 + Math.sin(bt * Math.PI) * 0.02,
+          z: ez + 0.018
+        }, 'brow', 0.85, 0.2);
+      }
+    }
+
+    function addMouth() {
+      // Upper lip with a soft centre dip.
+      for (var i = 0; i <= 14; i++) {
+        var t = i / 14;
+        pushPoint({
+          x: (t - 0.5) * 0.26,
+          y: -0.305 + Math.sin(t * Math.PI) * 0.016,
+          z: 0.768 + Math.sin(t * Math.PI) * 0.01
+        }, 'lip', 0.9, 0.22);
+      }
+      // Lower lip, slightly fuller.
+      for (var j = 0; j <= 12; j++) {
+        var u = j / 12;
+        pushPoint({
+          x: (u - 0.5) * 0.22,
+          y: -0.338 + Math.sin(u * Math.PI) * 0.026,
+          z: 0.762 + Math.sin(u * Math.PI) * 0.008
+        }, 'lip', 0.9, 0.2);
+      }
+    }
+
+    function addNose() {
+      for (var i = 0; i <= 6; i++) {
+        var t = i / 6;
+        pushPoint({
+          x: 0,
+          y: 0.17 - t * 0.30,
+          z: 0.89 - t * 0.04
+        }, 'nose', 0.9, 0.16);
+      }
+      for (var s = -1; s <= 1; s += 2) {
+        for (var j = 0; j < 3; j++) {
+          pushPoint({
+            x: s * (0.025 + j * 0.012),
+            y: -0.145 + j * 0.006,
+            z: 0.875 - j * 0.006
+          }, 'nose', 0.8, 0.14);
+        }
+      }
+    }
+
+    function addEar(side) {
+      var ex = side * 0.775;
+      for (var i = 0; i < 11; i++) {
+        var a = -0.9 + (1.8 * i / 10);
+        pushPoint({
+          x: ex + side * 0.018 * Math.cos(a),
+          y: -0.01 + Math.sin(a) * 0.105,
+          z: -0.02 + Math.cos(a) * 0.05
+        }, 'surface', 0.9, 0.1);
+      }
+    }
+
+    function build() {
+      points = [];
+      wires = [];
+      var bands = 30;
+      for (var bi = 0; bi <= bands; bi++) {
+        var phi = Math.PI * (bi / bands);
+        var count = Math.max(7, Math.round(38 * Math.sin(phi)));
+        for (var ti = 0; ti < count; ti++) {
+          var theta = (TAU * ti) / count;
+          pushPoint(surface(theta, phi), 'surface', 1, 0.1);
+        }
+      }
+      for (var li = 0; li < 8; li++) {
+        var th = (TAU * li) / 8;
+        var line = [];
+        for (var pi = 0; pi <= 26; pi++) line.push(surface(th, Math.PI * (pi / 26)));
+        wires.push(line);
+      }
+      for (var ri = 1; ri <= 6; ri++) {
+        var ph = Math.PI * (ri / 7);
+        var ring = [];
+        for (var qi = 0; qi <= 40; qi++) ring.push(surface((TAU * qi) / 40, ph));
+        wires.push(ring);
+      }
+      for (var ni = 0; ni < 7; ni++) {
+        var ny = -0.98 - ni * 0.075;
+        var nr = 0.245 - ni * 0.010;
+        for (var nti = 0; nti < 18; nti++) {
+          var nt = (TAU * nti) / 18;
+          pushPoint({
+            x: Math.cos(nt) * nr,
+            y: ny,
+            z: Math.sin(nt) * nr * 0.9 - 0.02
+          }, 'surface', 0.9, 0.06);
+        }
+      }
+      for (var si = 0; si < 3; si++) {
+        var sy = -1.50 - si * 0.08;
+        var sw = 0.62 + si * 0.24;
+        for (var sti = 0; sti < 26; sti++) {
+          var st = Math.PI * (0.08 + 0.84 * (sti / 25));
+          pushPoint({
+            x: Math.cos(st) * sw,
+            y: sy - Math.sin(st) * 0.08,
+            z: -0.06 - Math.sin(st) * 0.12
+          }, 'surface', 0.8, 0.05);
+        }
+      }
+      addEye(-1);
+      addEye(1);
+      addMouth();
+      addNose();
+      addEar(-1);
+      addEar(1);
+    }
+
+    function draw(now) {
+      if (!W || !H) return;
+      ctx.clearRect(0, 0, W, H);
+
+      var glow = ctx.createRadialGradient(cx, cy - R * 0.18, R * 0.08, cx, cy, R * 2.4);
+      glow.addColorStop(0, 'rgba(' + color.r + ',' + color.g + ',' + color.b + ',0.11)');
+      glow.addColorStop(0.52, 'rgba(' + color.r + ',' + color.g + ',' + color.b + ',0.028)');
+      glow.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = glow;
+      ctx.fillRect(0, 0, W, H);
+
+      var cosY = Math.cos(yaw), sinY = Math.sin(yaw);
+      var cosP = Math.cos(pitch), sinP = Math.sin(pitch);
+      var bootT = reduced ? 1 : clamp((now - bootStart) / 1500, 0, 1);
+      var blink = 0;
+      if (!reduced) {
+        if (now > nextBlink) {
+          blinkStart = now;
+          nextBlink = now + 2800 + Math.random() * 3800;
+        }
+        if (blinkStart) {
+          var bt = (now - blinkStart) / 180;
+          blink = bt < 1 ? Math.sin(bt * Math.PI) : 0;
+        }
+      }
+      var rr = R * (1 + pulse * 0.025);
+
+      if (bootT > 0.55) {
+        var wa = (bootT - 0.55) / 0.45;
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(' + color.r + ',' + color.g + ',' + color.b + ',' + (0.075 * wa) + ')';
+        for (var wi = 0; wi < wires.length; wi++) {
+          var line = wires[wi];
+          ctx.beginPath();
+          for (var li = 0; li < line.length; li++) {
+            var p = line[li];
+            var x1 = p.x * cosY + p.z * sinY;
+            var z1 = -p.x * sinY + p.z * cosY;
+            var y1 = p.y * cosP - z1 * sinP;
+            var z2 = p.y * sinP + z1 * cosP;
+            var persp = 3.4 / (3.4 - z2 * 0.9);
+            var px = cx + x1 * persp * rr;
+            var py = cy - y1 * persp * rr;
+            if (li === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+          }
+          ctx.stroke();
+        }
+      }
+
+      ctx.globalCompositeOperation = 'lighter';
+      for (var i = 0; i < points.length; i++) {
+        var pt = points[i];
+        var appear = clamp((bootT * 1.35 - pt.delay) / 0.65, 0, 1);
+        var e = ease(appear);
+        var lx = pt.bx + (pt.x - pt.bx) * e;
+        var ly = pt.by + (pt.y - pt.by) * e;
+        var lz = pt.bz + (pt.z - pt.bz) * e;
+        if ((pt.kind === 'eye' || pt.kind === 'pupil') && blink > 0) {
+          ly = pt.anchorY + (ly - pt.anchorY) * (1 - blink * 0.9);
+        }
+        var rx = lx * cosY + lz * sinY;
+        var rz = -lx * sinY + lz * cosY;
+        var ry = ly * cosP - rz * sinP;
+        var depth = ly * sinP + rz * cosP;
+        var psp = 3.4 / (3.4 - depth * 0.9);
+        var sx = cx + rx * psp * rr;
+        var sy = cy - ry * psp * rr;
+        if (sx < -20 || sx > W + 20 || sy < -20 || sy > H + 20) continue;
+
+        var d = clamp((depth + 1.1) / 2.2, 0, 1);
+        var a = (0.08 + 0.70 * d) * e;
+        if (pt.kind === 'surface') a *= 0.92;
+        else a = Math.min(1, a * 1.12 + 0.06);
+        if ((pt.kind === 'eye' || pt.kind === 'pupil') && depth < 0) a *= 0.08;
+        if (pt.kind === 'pupil') a = Math.min(1, a + 0.12);
+        if (a <= 0.01) continue;
+
+        var mix = pt.kind === 'surface' ? 0.08 + 0.10 * d
+          : pt.kind === 'pupil' ? 0.55 : 0.34;
+        var cr = Math.round(lerp(color.r, 225, mix));
+        var cg = Math.round(lerp(color.g, 245, mix));
+        var cb = Math.round(lerp(color.b, 240, mix));
+        var size = pt.size * (0.85 + 0.55 * d) * (1 + pulse * 0.35);
+        ctx.fillStyle = 'rgba(' + cr + ',' + cg + ',' + cb + ',' + a + ')';
+        ctx.fillRect(sx - size / 2, sy - size / 2, size, size);
+
+        if (pt.kind !== 'surface' || (i % 6 === 0 && d > 0.45)) {
+          ctx.fillStyle = 'rgba(' + cr + ',' + cg + ',' + cb + ',' + (a * (pt.kind === 'surface' ? 0.10 : 0.11)) + ')';
+          ctx.beginPath();
+          ctx.arc(sx, sy, size * 2.2, 0, TAU);
+          ctx.fill();
+        }
+      }
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    function frame(now) {
+      raf = requestAnimationFrame(frame);
+      if (!active) {
+        lastFrame = now;
+        return;
+      }
+      var dt = lastFrame ? Math.min(0.05, (now - lastFrame) / 1000) : 0.016;
+      lastFrame = now;
+      if (!dragging) {
+        var spin = currentMode === 'online' ? 0.20
+          : currentMode === 'offline' ? 0.06
+          : currentMode === 'agent-down' ? 0.10 : 0.03;
+        if (!reduced && now - idleAt > 2200) yaw += spin * dt;
+        yaw += vYaw * dt * 60;
+        pitch = clamp(pitch + vPitch * dt * 60, -0.4, 0.4);
+        var damp = Math.pow(0.88, dt * 60);
+        vYaw *= damp;
+        vPitch *= damp;
+      }
+      var k = 1 - Math.pow(0.0015, dt);
+      color.r = lerp(color.r, target.r, k);
+      color.g = lerp(color.g, target.g, k);
+      color.b = lerp(color.b, target.b, k);
+      pulse *= Math.pow(0.06, dt);
+      draw(now);
+    }
+
+    function onDown(e) {
+      if (e.button != null && e.button !== 0) return;
+      dragging = true;
+      moved = 0;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      downX = e.clientX;
+      downY = e.clientY;
+      downAt = Date.now();
+      vYaw = 0;
+      vPitch = 0;
+      try { if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId); } catch (err) {}
+      if (e.cancelable) e.preventDefault();
+    }
+
+    function onMove(e) {
+      if (!dragging) return;
+      var dx = e.clientX - lastX;
+      var dy = e.clientY - lastY;
+      lastX = e.clientX;
+      lastY = e.clientY;
+      moved += Math.abs(dx) + Math.abs(dy);
+      yaw += dx * 0.011;
+      pitch = clamp(pitch + dy * 0.006, -0.4, 0.4);
+      vYaw = dx * 0.004;
+      vPitch = dy * 0.002;
+      idleAt = Date.now();
+      if (e.cancelable) e.preventDefault();
+    }
+
+    function onUp(e) {
+      if (!dragging) return;
+      dragging = false;
+      idleAt = Date.now();
+      try { if (canvas.releasePointerCapture) canvas.releasePointerCapture(e.pointerId); } catch (err) {}
+      var dist = Math.abs(e.clientX - downX) + Math.abs(e.clientY - downY);
+      if (dist < 12 && Date.now() - downAt < 500 && onTap) onTap();
+    }
+
+    function setMode(mode) {
+      currentMode = MODE_COLORS[mode] ? mode : 'unlinked';
+      var c = MODE_COLORS[currentMode];
+      target = { r: c.r, g: c.g, b: c.b };
+      pulse = 1;
+    }
+
+    function setActive(on) {
+      active = !!on;
+      if (active) {
+        lastFrame = 0;
+        resize();
+      }
+    }
+
+    function setTap(fn) { onTap = fn; }
+
+    canvas.addEventListener('pointerdown', onDown);
+    canvas.addEventListener('pointermove', onMove);
+    canvas.addEventListener('pointerup', onUp);
+    canvas.addEventListener('pointercancel', onUp);
+    canvas.addEventListener('lostpointercapture', function () { dragging = false; });
+    if (window.ResizeObserver) new ResizeObserver(resize).observe(canvas);
+    else window.addEventListener('resize', resize);
+
+    resize();
+    build();
+    setMode('unlinked');
+    idleAt = performance.now();
+    raf = requestAnimationFrame(frame);
+
+    return { setMode: setMode, setActive: setActive, setTap: setTap };
   }
 
   function clock() { setText($('#clock'), fmtClock()); }
@@ -1057,6 +1693,31 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
 
     $$('[data-run-probe]').forEach(function (b) {
       b.addEventListener('click', function () { runProbe(b.dataset.runProbe); });
+    });
+
+    head = createHead($('#headCanvas'));
+    if (head) {
+      head.setTap(function () {
+        var stage = $('#stage');
+        setArmed(!(stage && stage.classList.contains('is-armed')));
+      });
+    }
+    var reactor = $('#reactor');
+    if (reactor) {
+      reactor.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+          e.preventDefault();
+          var stage = $('#stage');
+          setArmed(!(stage && stage.classList.contains('is-armed')));
+        }
+      });
+    }
+    document.addEventListener('pointerdown', function (e) {
+      var stage = $('#stage');
+      if (!stage || !stage.classList.contains('is-armed')) return;
+      var t = e.target;
+      if (t && t.closest && (t.closest('#reactor') || t.closest('#coreActions'))) return;
+      setArmed(false);
     });
 
     var eq = $('#eq');
