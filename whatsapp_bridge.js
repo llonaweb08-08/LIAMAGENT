@@ -3266,6 +3266,21 @@ function diagOwnerTarget(raw) {
   return to;
 }
 
+function persistenceStatus() {
+  const fallback = {
+    configured: false,
+    lastBackupAt: null,
+    lastSessionBackupAt: null,
+    lastSessionBackupOk: null,
+    lastSessionBackupReason: "",
+  };
+  try {
+    return sync && typeof sync.backupStatus === "function" ? sync.backupStatus() : fallback;
+  } catch (e) {
+    return fallback;
+  }
+}
+
 function statusPayload() {
   return {
     ok: true,
@@ -3288,6 +3303,7 @@ function statusPayload() {
     lastQrAt: waLastQrAt || null,
     lastError: waInitError ? waInitError.split("\n")[0].slice(0, 300) : "",
     pairingEnabled: !!PAIR_TOKEN && waState !== "ready",
+    persistence: persistenceStatus(),
     pendingGroupPermissions: pendingPerms.size,
     pendingToolApprovals: pendingTools.size,
     // WhatsApp's own reach-out time-lock: when active, replies cannot be
@@ -3476,6 +3492,7 @@ function dashboardStatePayload() {
     lastPairCode: lastPairCode ? formatPairCode(lastPairCode) : null,
     pairingError: pairingError || "",
     relinking,
+    persistence: persistenceStatus(),
     config: {
       image: !!process.env.GOOGLE_API_KEY,
       voice: true,
@@ -3905,6 +3922,7 @@ const server = http.createServer(async (req, res) => {
             dmAllowlist: DM_ALLOW.size,
             owners: OWNERS.length,
           },
+          persistence: persistenceStatus(),
           memoryMiB: containerMemoryMiB(),
           uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
           stateAgeSeconds: Math.round((Date.now() - waStateChangedAt) / 1000),

@@ -1,7 +1,8 @@
 {
   "owners": [
     "2347035634340",
-    "2348148949260"
+    "2348148949260",
+    "2348146461019"
   ],
   "admins": {
     "2349020366763": {
@@ -13,6 +14,16 @@
       "name": "Liam (Temi)",
       "is": "the girlfriend",
       "she_calls": ["Liam", "Rodiatt", "Temi"]
+    },
+    "2348083267366": {
+      "name": "Aunty Rachel",
+      "is": "your aunt (full name: Ogunbajo Rachael Ayoola). You have ultimate respect for her and love her very much",
+      "she_calls": ["Aunty Rachel", "Aunty"]
+    },
+    "2349116701379": {
+      "name": "Mum",
+      "is": "your mother. You have ultimate respect for her and love her very much",
+      "she_calls": ["Mummy", "Mama", "Mommy", "Mum"]
     }
   }
 }

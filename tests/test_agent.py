@@ -276,6 +276,28 @@ class AgentToolTests(unittest.TestCase):
         self.assertFalse(agent._is_owner(MEMBER))
         self.assertFalse(agent._is_admin(MEMBER))
 
+    def test_family_admins_and_new_owner_are_configured(self):
+        self.assertIn("2348146461019", agent.OWNERS)
+
+        rachel = agent.ADMS["2348083267366"]
+        self.assertEqual(rachel["name"], "Aunty Rachel")
+        self.assertIn("Ogunbajo Rachael Ayoola", rachel["is"])
+        self.assertIn("ultimate respect", rachel["is"])
+        self.assertIn("Aunty Rachel", rachel["she_calls"])
+        self.assertEqual(agent._person_phone("Aunty Rachel"), "2348083267366")
+
+        mum = agent.ADMS["2349116701379"]
+        self.assertEqual(mum["name"], "Mum")
+        self.assertIn("mother", mum["is"])
+        self.assertIn("ultimate respect", mum["is"])
+        for name in ("Mummy", "Mama", "Mommy", "Mum"):
+            self.assertIn(name, mum["she_calls"])
+            self.assertEqual(agent._person_phone(name), "2349116701379")
+
+        for phone in ("2348083267366", "2349116701379"):
+            prompt = agent._system_prompt(phone, False, False, None)
+            self.assertIn("ultimate respect", prompt)
+
     def test_config_requires_an_owner(self):
         with tempfile.TemporaryDirectory() as tmp:
             missing = Path(tmp) / "missing.json"

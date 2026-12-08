@@ -687,6 +687,21 @@ async function backupSession(dataDir, sessionDir) {
 
 let backupTimer = null;
 let backupRunning = false;
+// Read-only view for /status: whether Supabase is configured, when a backup
+// was last attempted, and whether the session archive uploaded. Never contains
+// credentials or file contents.
+let lastBackupAt = 0;
+let lastSessionBackup = { at: 0, ok: null, reason: "" };
+
+function backupStatus() {
+  return {
+    configured: configured(),
+    lastBackupAt: lastBackupAt || null,
+    lastSessionBackupAt: lastSessionBackup.at || null,
+    lastSessionBackupOk: lastSessionBackup.ok,
+    lastSessionBackupReason: lastSessionBackup.reason,
+  };
+}
 
 // The periodic backup exists to survive a free-instance restart, not to churn
 // the CPU every cycle. On an idle Liam nothing changes between runs, so we
@@ -740,10 +755,14 @@ function sessionSignature(dir) {
 }
 
 async function backupNow(dataDir, sessionDir, dbDir, options = {}) {
-  if (!configured()) return { ok: false, reason: "not configured" };
+  if (!configured()) {
+    lastBackupAt = Date.now();
+    return { ok: false, reason: "not configured" };
+  }
   if (backupRunning) return { ok: false, reason: "backup already running" };
   const force = options.force === true;
   backupRunning = true;
+  lastBackupAt = Date.now();
   try {
     const base = baseDir(dataDir);
     const targetSession = sessionDir || defaultSessionDir(base);
@@ -762,6 +781,15 @@ async function backupNow(dataDir, sessionDir, dbDir, options = {}) {
         session = await backupSession(dataDir, sessionDir);
         if (session.ok) lastBackupSig.session = sig || sessionSignature(targetSession);
       }
+    }
+    // A skipped "unchanged" session keeps the previous successful timestamp;
+    // only a real upload attempt updates this report.
+    if (session && !session.skipped) {
+      lastSessionBackup = {
+        at: Date.now(),
+        ok: !!session.ok,
+        reason: String(session.reason || "").slice(0, 160),
+      };
     }
 
     let db;
@@ -798,7 +826,7 @@ function stopPeriodicBackup() {
 module.exports = {
   restoreSession, backupSession, restoreDb, backupDb, backupNow,
   sanitizeChromeLocks, startPeriodicBackup, stopPeriodicBackup,
-  configured, vacuumInto, validateArchive, archiveExcludes, defaultDbFile,
+  configured, backupStatus, vacuumInto, validateArchive, archiveExcludes, defaultDbFile,
   looksLikeSqlite, unsafeEntry, CACHE_EXCLUDES, sessionLooksLinked,
   sessionSignature, uploadState, downloadState, uploadPath, envInt,
 };

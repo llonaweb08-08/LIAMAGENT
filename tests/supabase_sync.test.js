@@ -339,6 +339,10 @@ test('supabase session and database persistence', async (t) => {
     const session = path.join(base, 'liam_session');
     const first = await sync.backupNow(base, undefined, base);
     assert.equal(first.session.ok, true);
+    const saved = sync.backupStatus();
+    assert.equal(saved.configured, true);
+    assert.equal(saved.lastSessionBackupOk, true);
+    assert.ok(saved.lastSessionBackupAt > 0);
     const before = sync.sessionSignature(session);
     assert.match(before, /Default\/Preferences:/);
     const second = await sync.backupNow(base, undefined, base);
