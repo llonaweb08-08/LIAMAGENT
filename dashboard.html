@@ -196,6 +196,8 @@ body.is-quiet .eq i{animation-play-state:paused;height:3px;opacity:.18}
 .btn.warn:hover{background:rgba(251,191,36,.1)}
 .btn:disabled{opacity:.45;cursor:not-allowed}
 #pairBtn{width:100%}
+#forceRelinkBtn{width:100%;margin-top:.55rem}
+#forceRelinkBtn[hidden]{display:none}
 .field{display:block;margin:.8rem 0 0}
 .field span{display:block;font-size:.57rem;letter-spacing:.18em;text-transform:uppercase;color:var(--dim);margin-bottom:.35rem}
 input,select{width:100%;background:#05070a;border:1px solid var(--line2);color:var(--text);font:inherit;
@@ -429,6 +431,7 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
                value="__BOT_PHONE__" placeholder="447881161023">
       </label>
       <button id="pairBtn" class="btn solid" type="button">request pairing code</button>
+      <button id="forceRelinkBtn" class="btn ghost" type="button" hidden>code won't come? force a clean re-link</button>
       <p id="pairError" class="err" hidden></p>
 
       <div id="codeWrap" class="code-wrap" hidden>
@@ -696,7 +699,8 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     document.body.classList.toggle('is-quiet', mode !== 'online');
 
     setText($('#hudState'), relinking ? 'relinking' : MODES[mode].label);
-    setText($('#hudSub'), (d.waState || '?') + ' · ' + (d.agentRunning ? 'agent up' : 'agent down'));
+    var stateAge = (d.waState !== 'ready' && d.stateAgeSeconds != null) ? ' ' + fmtDur(d.stateAgeSeconds) : '';
+    setText($('#hudSub'), (d.waState || '?') + stateAge + ' · ' + (d.agentRunning ? 'agent up' : 'agent down'));
     setText($('#coreState'), relinking ? 'relinking' : MODES[mode].label);
     setText($('#stateTitle'), MODES[mode].title);
 
@@ -726,6 +730,11 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
       else if (linked) setText(pairBtn, 'link a different phone');
       else if (!S.busy) setText(pairBtn, 'request pairing code');
     }
+    var forceBtn = $('#forceRelinkBtn');
+    if (forceBtn) {
+      forceBtn.hidden = linked || relinking;
+      forceBtn.disabled = S.busy;
+    }
     var phone = $('#phone');
     if (d.botPhone && phone && !phone.dataset.touched) phone.value = d.botPhone;
 
@@ -740,7 +749,14 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
       setText($('#linkFine'), 'a code was issued ' + fmtAgo(d.lastPairAt) + '. request a new one only after the cooldown.');
     } else {
       $('#codeWrap').hidden = true;
-      setText($('#linkFine'), 'codes are rate-limited by whatsapp. request one only when the bot phone is ready.');
+      var stuckStates = ['starting', 'restoring', 'disconnected', 'error'];
+      var stuck = stuckStates.indexOf(d.waState) >= 0 && (d.stateAgeSeconds || 0) > 45;
+      if (stuck) {
+        setText($('#linkFine'), 'whatsapp has been stuck at ' + d.waState + ' for ' + fmtDur(d.stateAgeSeconds) +
+          '. press force clean re-link below to wipe the dead session and request a fresh code.');
+      } else {
+        setText($('#linkFine'), 'codes are rate-limited by whatsapp. request one only when the bot phone is ready.');
+      }
     }
     if (d.pairingError) showPairError(d.pairingError);
     else showPairError('');
@@ -1636,6 +1652,10 @@ input:focus,select:focus{border-color:var(--accent);box-shadow:0 0 0 1px rgba(94
     });
 
     $('#pairBtn').addEventListener('click', requestCode);
+    $('#forceRelinkBtn').addEventListener('click', function () {
+      showPairError('');
+      openSheet('relink');
+    });
     $('#phone').addEventListener('input', function (e) { e.target.dataset.touched = '1'; });
     $('#phone').addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); requestCode(); }

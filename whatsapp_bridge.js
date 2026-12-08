@@ -325,6 +325,7 @@ function writeFileAtomic(file, value) {
 // ---------------------------------------------------------------------------
 let waState = "starting";        // starting | restoring | needs_qr | linking | ready | disconnected | error
 let waStateDetail = "";
+let waStateChangedAt = Date.now();
 let waInitError = "";
 let waInitPromise = null;
 let waLastQrAt = 0;              // last time the socket was ready to pair
@@ -348,6 +349,7 @@ let sockReadyForPairing = false;
 let registered = false;
 let readyHandled = false;
 let reconnectTimer = null;
+let connectWatchdogTimer = null;
 let reconnectDelayMs = 3000;
 let waVersion = null;
 let closeCount = 0;
@@ -364,6 +366,7 @@ function noteWaEvent(name, extra) {
 }
 
 function setWaState(state, detail = "") {
+  if (state !== waState) waStateChangedAt = Date.now();
   waState = state;
   waStateDetail = detail || "";
 }
@@ -492,6 +495,10 @@ const ASK_TIMEOUT_MS = envInt("LIAM_ASK_TIMEOUT_MS", 3600000, 15000);
 // WhatsApp's window, so a single missed beat is not fatal. Configurable so it
 // can be tuned without a code change.
 const WA_KEEPALIVE_MS = envInt("LIAM_WA_KEEPALIVE_MS", 25000, 15000, 120000);
+// A socket can stall before its first connection.update: no QR, no open, no
+// close, so nothing schedules a reconnect and waState sits at "starting"
+// forever. Give each socket a bounded chance, then replace it.
+const WA_CONNECT_STALL_MS = envInt("LIAM_WA_CONNECT_STALL_MS", 55000, 30000, 300000);
 // Shown to the person when the agent cannot answer (crash, provider outage or
 // timeout). A silent failure looks like Liam ignoring them, which is worse.
 const SERVER_DOWN_TEXT = String(
@@ -1949,6 +1956,7 @@ function socketIsRegistered() {
 function handleReady() {
   if (readyHandled) return;
   readyHandled = true;
+  clearConnectWatchdog();
   registered = true;
   sockReadyForPairing = false;
   waLastQrAt = 0;
@@ -2005,8 +2013,39 @@ function scheduleReconnect(reason, delay) {
   reconnectDelayMs = Math.min(60000, Math.max(3000, reconnectDelayMs * 2));
 }
 
+function clearConnectWatchdog() {
+  if (!connectWatchdogTimer) return;
+  try { clearTimeout(connectWatchdogTimer); } catch (e) {}
+  connectWatchdogTimer = null;
+}
+
+// A socket that never emits connection.update leaves waState at "starting"
+// with no QR, no close event, and therefore no reconnect. Replace it once the
+// bounded window expires instead of waiting for a deploy.
+function armConnectWatchdog(socket, startedAt, waitMs = WA_CONNECT_STALL_MS) {
+  clearConnectWatchdog();
+  const ms = Math.max(1, Number(waitMs) || WA_CONNECT_STALL_MS);
+  const since = Number(startedAt) || Date.now();
+  connectWatchdogTimer = setTimeout(() => {
+    connectWatchdogTimer = null;
+    if (socket !== sock) return;
+    if (readyHandled || waState === "ready") return;
+    // A QR frame means pairing is possible, and an active code handshake must
+    // not be interrupted. Both are progress, not a stall.
+    if (sockReadyForPairing || waState === "needs_qr") return;
+    if (linkHandshakeActive() || resetInFlight) return;
+    const age = Math.max(1, Math.round((Date.now() - since) / 1000));
+    noteWaEvent("connect_stalled", `${age}s without a connection update`);
+    console.log(`warn: no WhatsApp connection update for ${age}s; replacing the socket`);
+    setWaState("disconnected", "WhatsApp did not answer; reconnecting");
+    scheduleReconnect("connect stalled", 2000);
+  }, ms);
+  if (typeof connectWatchdogTimer.unref === "function") connectWatchdogTimer.unref();
+}
+
 function handleConnectionClose(socket, status, detail) {
   if (socket !== sock) return;
+  clearConnectWatchdog();
   stopAllTyping();
   sockReadyForPairing = false;
   registered = false;
@@ -2109,6 +2148,7 @@ function onConnectionUpdate(socket, update) {
 }
 
 async function closeSocket(reason) {
+  clearConnectWatchdog();
   if (reconnectTimer) {
     try { clearTimeout(reconnectTimer); } catch (e) {}
     reconnectTimer = null;
@@ -2172,6 +2212,7 @@ async function connectSocket(reason) {
     readyHandled = false;
     registered = false;
     sockReadyForPairing = false;
+    armConnectWatchdog(socket, Date.now());
     watchSocketWire(socket);
     socket.ev.on("creds.update", () => {
       // Baileys emits this without awaiting. A failed write must not become an
@@ -3241,6 +3282,7 @@ function statusPayload() {
     linkedMarker: hasLinkMarker(),
     startedAt: STARTED_AT,
     uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
+    stateAgeSeconds: Math.round((Date.now() - waStateChangedAt) / 1000),
     memoryMiB: containerMemoryMiB(),
     memory: containerMemoryInfo(),
     lastQrAt: waLastQrAt || null,
@@ -3412,6 +3454,7 @@ function dashboardStatePayload() {
     mode: agentOffline ? "offline"
       : (waState !== "ready" ? "unlinked" : (agentAlive ? "online" : "agent-down")),
     uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
+    stateAgeSeconds: Math.round((Date.now() - waStateChangedAt) / 1000),
     memoryMiB: containerMemoryMiB(),
     inboundCount,
     lastInboundAt: lastInboundAt || null,
@@ -3696,7 +3739,7 @@ async function requestPairing(phone) {
       throw new BadRequest("this WhatsApp account was just linked - no code is needed");
     }
     if (!sock || !sockReadyForPairing) {
-      throw new BadRequest("WhatsApp is still starting - wait a few seconds and press the button again");
+      throw new BadRequest("WhatsApp is still starting - wait a few seconds, or press 'force clean re-link' on the dashboard if the code does not come");
     }
     try {
       const code = await withTimeout(
@@ -3864,6 +3907,7 @@ const server = http.createServer(async (req, res) => {
           },
           memoryMiB: containerMemoryMiB(),
           uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
+          stateAgeSeconds: Math.round((Date.now() - waStateChangedAt) / 1000),
           // Connection history (open/close/reconnect codes) with no message
           // text, so a flapping socket is visible while linked.
           events: waEvents.slice(-15),
@@ -4346,6 +4390,7 @@ const server = http.createServer(async (req, res) => {
         waVersion: waVersion ? waVersion.join(".") : null,
         startedAt: STARTED_AT,
         uptimeSeconds: Math.round((Date.now() - STARTED_AT) / 1000),
+        stateAgeSeconds: Math.round((Date.now() - waStateChangedAt) / 1000),
         memoryMiB: containerMemoryMiB(),
         memory: containerMemoryInfo(),
         linkedMarker: hasLinkMarker(),
@@ -4537,8 +4582,14 @@ const server = http.createServer(async (req, res) => {
         throw new BadRequest("phone must be the full international number, digits only (e.g. 447881161023)");
       }
       const wantsRelink = data.relink === true || data.relink === "true";
-      if (wantsRelink && (waState === "ready" || registered)) {
+      if (wantsRelink) {
         if (relinking) throw new BadRequest("a re-link is already in progress");
+        // A stuck "starting" socket is exactly when an explicit clean re-link
+        // is needed. Only refuse while a code is actively being entered on the
+        // phone, because wiping then would cancel that handshake.
+        if (linkHandshakeActive()) {
+          throw new BadRequest("a pairing code is being entered; finish that or wait for it to expire first");
+        }
         relinking = true;
         pairingError = "";
         console.log("info: dashboard re-link requested");
@@ -4785,6 +4836,7 @@ module.exports = {
   normalizeRecipient, normalizeGroup, isGroupJid, assertAllowed, assertOutbox, audioMime, authorized,
   sync, pythonBin, sanitizeChromeLocks: sync.sanitizeChromeLocks,
   statusPayload, TEMP, tempDecision, sweepTemp, _setState: setWaState,
+  _armConnectWatchdog: armConnectWatchdog, _clearConnectWatchdog: clearConnectWatchdog,
   stopAgent, initializeWhatsApp, hasSessionData, requestPairing, instaboxExec,
   setAgentOffline, isAgentOffline: () => agentOffline, isRelinking: () => relinking, dashboardStatePayload,
   pendingPerms, pendingTools, PAIR_TOKEN, ownerIdsInGroup, sendApprovalPrompt,

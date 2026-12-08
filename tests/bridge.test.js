@@ -41,7 +41,7 @@ fs.writeFileSync(path.join(baileysStubDir, 'index.js'), [
   '    this.messagesSent = 0;',
   '    global.__liamFakeSock = this;',
   '    // Baileys emits the first QR frame shortly after the socket is created.',
-  '    setTimeout(() => { try { this.ev.emit("connection.update", { qr: "stub-qr" }); } catch (e) {} }, 0);',
+  '    if (!global.__liamNoQr) setTimeout(() => { try { this.ev.emit("connection.update", { qr: "stub-qr" }); } catch (e) {} }, 0);',
   '  }',
   '  async requestPairingCode(phone) {',
   "    if (!/^\\d{7,15}$/.test(String(phone))) throw new Error('bad phone');",
@@ -1026,6 +1026,49 @@ test('bridge endpoint security and actions', async (t) => {
     assert.equal(badRelink.status, 400);
     assert.match(badRelink.json.error, /full international number/);
     assert.equal(bridge.isRelinking(), false);
+  });
+
+  await t.test('an explicit re-link wipes a stuck starting socket', async () => {
+    // The live failure: a reconnect socket never emitted connection.update, so
+    // waState stayed at "starting" and a normal pairing request just timed out.
+    await bridge.closeSocket('stuck test');
+    bridge._setState('starting', 'reconnect');
+    assert.equal(bridge.statusPayload().whatsappReady, false);
+
+    const response = await dashboardPost('/dashboard/pair', { phone: OWNER, relink: true });
+    assert.equal(response.status, 200);
+    assert.equal(response.json.relinking, true);
+
+    const deadline = Date.now() + 8000;
+    while (bridge.isRelinking() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(bridge.isRelinking(), false);
+    assert.notEqual(bridge.statusPayload().status, 'ready');
+  });
+
+  await t.test('the watchdog replaces a socket that never reports a connection', async () => {
+    global.__liamNoQr = true;
+    let stalled = null;
+    try {
+      await bridge.closeSocket('stall test');
+      bridge._setState('starting', 'stall test');
+      await bridge.initializeWhatsApp('stall test');
+      stalled = bridge.getSock();
+      assert.ok(stalled, 'a stalled socket should exist');
+
+      bridge._armConnectWatchdog(stalled, Date.now() - 100000, 25);
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      assert.equal(bridge.statusPayload().status, 'disconnected');
+      assert.match(bridge.statusPayload().detail, /did not answer/);
+    } finally {
+      global.__liamNoQr = false;
+    }
+
+    // The scheduled reconnect must build a fresh socket, not reuse the dead one.
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+    assert.notEqual(bridge.getSock(), stalled);
+    assert.equal(bridge.statusPayload().status, 'needs_qr');
   });
 
   await t.test('dashboard exec validates the command before touching the box', async () => {
