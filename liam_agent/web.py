@@ -28,6 +28,11 @@ def _generous_timeout(env_name, default=3600):
     return _clamp_timeout(_env_int(env_name, default, 5, 7200))
 
 
+# Search is a lookup, not a long task. Without its own cap a single dead
+# DuckDuckGo endpoint can hold a reply for the whole web timeout.
+SEARCH_TIMEOUT = _env_int("LIAM_SEARCH_TIMEOUT", 15, 5, 120)
+
+
 def _safe_url(url: str) -> str:
     """Only allow public http(s) targets; block file://, localhost and SSRF."""
     value = str(url or "").strip()
@@ -180,7 +185,7 @@ def _search_tavily(query):
         "query": query,
         "max_results": 8,
         "search_depth": "basic",
-    })
+    }, timeout=SEARCH_TIMEOUT)
     out = []
     for item in (body.get("results") or [])[:8]:
         if not isinstance(item, dict):
@@ -201,7 +206,7 @@ def _search_brave(query):
     body = a._http_json(url, headers={
         "X-Subscription-Token": a.liam_keys.BRAVE_API_KEY,
         "Accept": "application/json",
-    })
+    }, timeout=SEARCH_TIMEOUT)
     out = []
     for item in (((body.get("web") or {}).get("results")) or [])[:8]:
         if not isinstance(item, dict):
@@ -218,7 +223,7 @@ def _search_serper(query):
     a = agent_mod()
     body = a._http_json("https://google.serper.dev/search", {
         "q": query, "num": 8,
-    }, headers={"X-API-KEY": a.liam_keys.SERPER_API_KEY})
+    }, headers={"X-API-KEY": a.liam_keys.SERPER_API_KEY}, timeout=SEARCH_TIMEOUT)
     out = []
     for item in (body.get("organic") or [])[:8]:
         if not isinstance(item, dict):
@@ -310,7 +315,7 @@ def _search_duckduckgo(query):
     problems = []
     for name, url, parser in endpoints:
         try:
-            with a._open_url(url, headers=headers) as response:
+            with a._open_url(url, headers=headers, timeout=SEARCH_TIMEOUT) as response:
                 page = response.read(400000).decode("utf-8", "replace")
             results = parser(page)
             if results:

@@ -94,7 +94,7 @@ from liam_agent.web import (
     _ddg_clean_title, _ddg_parse_html, _ddg_parse_lite, _ddg_target, _generous_timeout,
     _http_json, _open_url, _pinned_connection, _safe_url, _search_brave,
     _search_duckduckgo, _search_serper, _search_tavily, create_tool, email_read,
-    file_read, file_write, shell_exec, web_fetch, web_search,
+    file_read, file_write, shell_exec, web_fetch, web_search, SEARCH_TIMEOUT,
 )
 
 # Shared turn state lives only in liam_agent.state. Forward facade reads and

@@ -1094,6 +1094,18 @@ class SearchAndFetchTests(unittest.TestCase):
         self.assertIn("search failed", out)
         self.assertIn("DuckDuckGo", out)
 
+    def test_search_calls_have_a_bounded_timeout(self):
+        self.assertLessEqual(agent.SEARCH_TIMEOUT, 30)
+        with mock.patch.object(agent, "_http_json", return_value={}) as http:
+            agent._search_tavily("hello")
+        self.assertEqual(http.call_args.kwargs.get("timeout"), agent.SEARCH_TIMEOUT)
+        with mock.patch.object(agent, "_open_url", return_value=self._Context(b"")) as open_url:
+            with self.assertRaises(RuntimeError):
+                agent._search_duckduckgo("hello")
+        self.assertEqual(len(open_url.call_args_list), 2)
+        for call in open_url.call_args_list:
+            self.assertEqual(call.kwargs.get("timeout"), agent.SEARCH_TIMEOUT)
+
     def test_lite_parser_reads_redirect_links(self):
         lite = (
             '<a href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fpage">Example</a>'
