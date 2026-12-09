@@ -71,10 +71,11 @@ fs.writeFileSync(path.join(baileysStubDir, 'index.js'), [
   '  return Object.keys(message).find((k) => k !== "messageContextInfo") || null;',
   '}',
   'function normalizeMessageContent(message) { return message; }',
+  'async function downloadMediaMessage() { return Buffer.from("stub-media"); }',
   'module.exports = {',
   '  __esModule: true, default: makeWASocket,',
   '  useMultiFileAuthState, fetchLatestBaileysVersion, DisconnectReason, Browsers,',
-  '  isJidGroup, getContentType, normalizeMessageContent,',
+  '  isJidGroup, getContentType, normalizeMessageContent, downloadMediaMessage,',
   '};',
 ].join('\n'));
 
@@ -417,6 +418,26 @@ test('bridge endpoint security and actions', async (t) => {
     assert.equal(response.status, 400);
   });
 
+  await t.test('sends a document from the outbox', async () => {
+    const doc = path.join(OUTBOX, 'letter.pdf');
+    fs.writeFileSync(doc, Buffer.from('%PDF-1.4 test'));
+    const response = await post({
+      action: 'document', to: OWNER, path: doc, text: 'here it is', sender: OWNER,
+    });
+    assert.equal(response.status, 200);
+    const sent = fake.sent.at(-1);
+    assert.equal(sent.content.fileName, 'letter.pdf');
+    assert.equal(sent.content.mimetype, 'application/pdf');
+    assert.equal(sent.content.caption, 'here it is');
+    assert.ok(Buffer.isBuffer(sent.content.document));
+
+    const blocked = await post({
+      action: 'document', to: OWNER, path: path.join(ROOT, 'whatsapp_bridge.js'), sender: OWNER,
+    });
+    assert.equal(blocked.status, 400);
+    assert.match(blocked.json.msg, /outside the outbox/);
+  });
+
   await t.test('leaves a group through the socket', async () => {
     const response = await post({ action: 'leave', jid: GROUP, sender: OWNER });
     assert.equal(response.status, 200);
@@ -749,7 +770,31 @@ test('bridge endpoint security and actions', async (t) => {
     bridge.pendingTools.clear();
   });
 
-  await t.test('labels media Liam cannot read', async () => {
+  await t.test('saves inbound media under a random safe name', async () => {
+    const image = bridge.saveMediaBuffer(Buffer.from('jpg'), {
+      kind: 'image', name: '../../evil.jpg', mimetype: 'image/jpeg',
+    });
+    assert.equal(image.k, 'image');
+    assert.equal(image.n, 'evil.jpg');
+    assert.match(image.p, /\.jpg$/);
+    assert.equal(path.dirname(image.p), bridge.MEDIA_DIR);
+
+    const doc = bridge.saveMediaBuffer(Buffer.from('pdf'), {
+      kind: 'document', name: 'Report.PDF', mimetype: 'application/pdf',
+    });
+    assert.equal(doc.n, 'Report.PDF');
+    assert.match(doc.p, /\.pdf$/);
+
+    const msg = { key: {}, message: { imageMessage: { mimetype: 'image/jpeg' } } };
+    const saved = await bridge.readInboundMedia(msg, msg.message, 'imageMessage');
+    assert.equal(saved.k, 'image');
+    assert.equal(saved.s, Buffer.byteLength('stub-media'));
+    assert.equal(bridge.inboundMediaKind('audioMessage'), 'audio');
+    assert.equal(bridge.inboundMediaKind('documentMessage'), 'document');
+    assert.equal(bridge.inboundMediaKind('videoMessage'), '');
+  });
+
+  await t.test('labels media with a plain marker', async () => {
     assert.equal(bridge.mediaPlaceholder({ audioMessage: {} }, 'audioMessage'), '[sent a voice note]');
     assert.equal(bridge.mediaPlaceholder({ imageMessage: {} }, 'imageMessage'), '[sent an image]');
     assert.equal(bridge.mediaPlaceholder({ videoMessage: {} }, 'videoMessage'), '[sent a video]');

@@ -10,6 +10,7 @@ const {
   isJidGroup,
   getContentType,
   normalizeMessageContent,
+  downloadMediaMessage,
 } = require("@whiskeysockets/baileys");
 const { spawn, spawnSync } = require("child_process");
 
@@ -85,6 +86,9 @@ const DATA_DIR = process.env.LIAM_DATA_DIR || path.join(
 const SESSION_DIR = path.join(DATA_DIR, "liam_session");
 const SESSION_PROFILE_DIR = path.join(SESSION_DIR, "session");
 const OUTBOX_DIR = path.join(DATA_DIR, "outbox");
+// Inbound images, voice notes and documents are saved here for the Python
+// agent to read. Transient only; the bridge prunes old files.
+const MEDIA_DIR = path.join(DATA_DIR, "media");
 const TOKEN_FILE = path.join(DATA_DIR, "tool_token");
 const PAIR_TOKEN_FILE = path.join(DATA_DIR, "pair_token");
 const KNOWN_MEMBERS_FILE = path.join(DATA_DIR, "known_members.json");
@@ -150,7 +154,7 @@ function resolvePort() {
 }
 const PORT = resolvePort();
 
-for (const dir of [DATA_DIR, OUTBOX_DIR]) {
+for (const dir of [DATA_DIR, OUTBOX_DIR, MEDIA_DIR]) {
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   try { fs.chmodSync(dir, 0o700); } catch (e) {}
 }
@@ -1558,7 +1562,10 @@ function askLiam(user, phone, isGroup, groupJid, mentioned, replyTo, opts = {}) 
       // be delivered under a newer request.
       i: id,
       // A diagnostic probe must not be remembered as a real conversation turn.
-      n: !!opts.noHistory
+      n: !!opts.noHistory,
+      // Inbound images, voice notes and documents saved by the bridge. The
+      // Python agent reads them before the model call.
+      x: Array.isArray(opts.media) ? opts.media : []
     });
     try { proc.stdin.write(payload + "\n"); }
     catch (e) { clearTimeout(timeout); agentPending = null; stopAgent(); reject(e); }
@@ -2360,9 +2367,117 @@ function messageText(content, type) {
   }
 }
 
-// Media Liam cannot read yet. Without a caption these used to be dropped
-// silently, so she looked dead. A clear placeholder keeps the normal addressing
-// and permission flow and lets her answer honestly (see the system prompt).
+const INBOUND_MEDIA_KINDS = {
+  imageMessage: "image",
+  audioMessage: "audio",
+  documentMessage: "document",
+};
+function inboundMediaKind(type) { return INBOUND_MEDIA_KINDS[type] || ""; }
+
+const MEDIA_EXT_BY_MIME = {
+  "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif",
+  "audio/ogg": ".ogg", "audio/opus": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a",
+  "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/aac": ".aac",
+  "application/pdf": ".pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+  "text/plain": ".txt", "text/csv": ".csv", "application/json": ".json",
+  "text/markdown": ".md", "text/html": ".html",
+};
+const MEDIA_TTL_MS = 24 * 60 * 60 * 1000;
+const MEDIA_MAX_FILES = 200;
+
+function mediaDisplayName(value, fallback) {
+  const base = path.basename(String(value || "").trim()) || fallback;
+  return base.replace(/[\u0000-\u001f\u007f]/g, "").slice(0, 120) || fallback;
+}
+
+function mediaExtension(kind, name, mimetype) {
+  if (kind === "document") {
+    const listed = path.extname(String(name || "")).toLowerCase();
+    if (/^\.[a-z0-9]{1,8}$/.test(listed)) return listed;
+  }
+  const mime = String(mimetype || "").toLowerCase().split(";")[0].trim();
+  return MEDIA_EXT_BY_MIME[mime]
+    || (kind === "image" ? ".jpg" : kind === "audio" ? ".ogg" : ".bin");
+}
+
+function pruneMediaDir(now = Date.now()) {
+  let entries;
+  try { entries = fs.readdirSync(MEDIA_DIR, { withFileTypes: true }); } catch (e) { return; }
+  const files = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const file = path.join(MEDIA_DIR, entry.name);
+    let stat;
+    try { stat = fs.statSync(file); } catch (e) { continue; }
+    if (now - stat.mtimeMs > MEDIA_TTL_MS) {
+      try { fs.unlinkSync(file); } catch (e) {}
+      continue;
+    }
+    files.push({ file, at: stat.mtimeMs });
+  }
+  if (files.length > MEDIA_MAX_FILES) {
+    files.sort((a, b) => a.at - b.at);
+    for (const item of files.slice(0, files.length - MEDIA_MAX_FILES)) {
+      try { fs.unlinkSync(item.file); } catch (e) {}
+    }
+  }
+}
+
+function saveMediaBuffer(buffer, info = {}) {
+  if (!Buffer.isBuffer(buffer) || !buffer.length) throw new Error("empty media");
+  if (buffer.length > MAX_MEDIA) throw new Error("media is larger than 25 MB");
+  let kind = String(info.kind || "document").toLowerCase();
+  if (!["image", "audio", "document"].includes(kind)) kind = "document";
+  const fallback = kind === "image" ? "image" : kind === "audio" ? "voice-note" : "document";
+  const name = mediaDisplayName(info.name, fallback);
+  const mimetype = String(info.mimetype || "").split(";")[0].trim();
+  const ext = mediaExtension(kind, name, mimetype);
+  const file = path.join(MEDIA_DIR,
+    `${Date.now().toString(36)}-${crypto.randomBytes(8).toString("hex")}${ext}`);
+  fs.writeFileSync(file, buffer, { mode: 0o600 });
+  try { fs.chmodSync(file, 0o600); } catch (e) {}
+  pruneMediaDir();
+  return { k: kind, p: file, n: name, t: mimetype, s: buffer.length };
+}
+
+async function readInboundMedia(msg, content, type) {
+  const kind = inboundMediaKind(type);
+  if (!kind) return null;
+  const part = content && content[type];
+  if (!part) return null;
+  const rawLength = part.fileLength;
+  const declared = Number(
+    rawLength && typeof rawLength === "object" && typeof rawLength.toNumber === "function"
+      ? rawLength.toNumber()
+      : rawLength) || 0;
+  if (declared > MAX_MEDIA) throw new Error("media is larger than 25 MB");
+  const buffer = await downloadMediaMessage(msg, "buffer", {}, {
+    logger: baileysLogger(),
+    reuploadRequest: sock && sock.updateMediaMessage,
+  });
+  return saveMediaBuffer(buffer, {
+    kind,
+    name: kind === "document"
+      ? part.fileName
+      : (kind === "image" ? "image" : "voice-note"),
+    mimetype: part.mimetype,
+  });
+}
+
+async function attachmentContext(msg, content, type) {
+  if (!inboundMediaKind(type)) return { media: [], extra: "" };
+  try {
+    const item = await readInboundMedia(msg, content, type);
+    return { media: item ? [item] : [], extra: "" };
+  } catch (e) {
+    console.log(`warn: could not download inbound ${type}: ${String(e && e.message ? e.message : e).slice(0, 180)}`);
+    return { media: [], extra: "\n[attachment could not be downloaded]" };
+  }
+}
+
+// Media placeholders keep the normal addressing and permission flow. The
+// actual contents are downloaded and passed to the agent as media descriptors.
 function mediaPlaceholder(content, type) {
   const part = content && content[type];
   if (!part || TEXT_MESSAGE_TYPES.has(type)) return "";
@@ -2485,10 +2600,12 @@ async function handleIncomingMessage(msg) {
         return;
       }
       markReadAndTyping(dmTarget, msg);
+      const attached = await attachmentContext(msg, content, type);
       let reply;
       try {
-        reply = await askLiam(text, phone, false, "", false, false,
-          { progress: { to: dmTarget, isGroup: false, quoted: null } });
+        reply = await askLiam(text + attached.extra, phone, false, "", false, false,
+          { progress: { to: dmTarget, isGroup: false, quoted: null },
+            media: attached.media });
       } catch (e) {
         console.log(`\n💀 agent failed for DM ${phone}: ${String(e)}`);
         try { await sendLong(dmTarget, SERVER_DOWN_TEXT); } catch (e2) {}
@@ -2555,10 +2672,12 @@ async function handleIncomingMessage(msg) {
     }
 
     markReadAndTyping(from, msg);
+    const attached = await attachmentContext(msg, content, type);
     let reply;
     try {
-      reply = await askLiam(text, phone, true, from, mentioned, replyingToLiam,
-        { progress: { to: from, isGroup: true, quoted: msg } });
+      reply = await askLiam(text + attached.extra, phone, true, from, mentioned, replyingToLiam,
+        { progress: { to: from, isGroup: true, quoted: msg },
+          media: attached.media });
     } catch (e) {
       console.log(`\n💀 agent failed in group ${from}: ${String(e)}`);
       try { await sendLong(from, SERVER_DOWN_TEXT, { quoted: msg }); } catch (e2) {}
@@ -2921,6 +3040,27 @@ function audioMime(provided, file) {
   throw new BadRequest("unsupported audio file");
 }
 
+const DOCUMENT_MIMES = {
+  ".pdf": "application/pdf",
+  ".doc": "application/msword",
+  ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  ".txt": "text/plain",
+  ".md": "text/markdown",
+  ".csv": "text/csv",
+  ".json": "application/json",
+  ".html": "text/html",
+  ".htm": "text/html",
+};
+function documentMime(file) {
+  return DOCUMENT_MIMES[path.extname(file).toLowerCase()] || "application/octet-stream";
+}
+
+function safeDocumentName(value) {
+  const base = path.basename(String(value || "").trim()) || "document";
+  const cleaned = base.replace(/[^\w.\- ()]+/g, "_").slice(0, 120).trim();
+  return cleaned || "document";
+}
+
 function assertOwner(d) {
   const actor = bareId(d && d.sender);
   if (!/^\d{6,20}$/.test(actor)) throw new BadRequest("missing sender context");
@@ -2952,6 +3092,23 @@ async function handleAction(d, ctx = {}) {
     const caption = String(d.text || "").slice(0, 1024);
     const sent = await wa.sendMessage(to, { image: fs.readFileSync(file), caption });
     return messageId(sent) || "sent";
+  }
+
+  if (action === "document") {
+    assertOwner(d);
+    const to = normalizeRecipient(d.to, true);
+    if (!isGroupJid(to)) assertAllowed(to, d.sender);
+    assertRate();
+    const file = assertOutbox(d.path);
+    const caption = String(d.text || "").slice(0, 1024);
+    const fileName = safeDocumentName(d.name || path.basename(file));
+    const mimetype = documentMime(file);
+    const sent = await wa.sendMessage(to, {
+      document: fs.readFileSync(file), mimetype, fileName, caption,
+    });
+    const id = messageId(sent) || "sent";
+    console.log(`info: document sent to ${jidType(to)} (${mimetype}, id ${id})`);
+    return id;
   }
 
   if (action === "voice") {
@@ -4867,6 +5024,8 @@ module.exports = {
   SERVER_DOWN_TEXT, startKeepAlive, markReadAndTyping, stopTyping,
   pnFromParticipant, rememberLidContacts, lidContacts, resolvePhone,
   messageText, mediaPlaceholder, displayText,
+  inboundMediaKind, saveMediaBuffer, readInboundMedia, attachmentContext,
+  documentMime, safeDocumentName, MEDIA_DIR,
   OWNER_TOKEN, sameOriginRequest, diagOwnerTarget, safeExternalUrl, isPrivateAddress,
   loadBridgeState, saveBridgeStateLocal, applyBridgeState, bridgeStateSnapshot,
   scheduleBridgeStateSave, heldReplies, deliverProgress,

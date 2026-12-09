@@ -41,7 +41,8 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("LIAM_DATA_DIR") or os.path.join(
     os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "LiamWhatsApp")
 OUTBOX_DIR = os.path.join(DATA_DIR, "outbox")
-for _directory in (DATA_DIR, OUTBOX_DIR):
+MEDIA_DIR = os.path.join(DATA_DIR, "media")
+for _directory in (DATA_DIR, OUTBOX_DIR, MEDIA_DIR):
     try:
         os.makedirs(_directory, exist_ok=True)
         os.chmod(_directory, 0o700)
@@ -62,13 +63,14 @@ from liam_agent.integrations import (
     AUTO_PROGRESS_TOOLS, SLOW_TOOLS, VPS_BROWSER_DIR, VPS_PYLIB_DIR, _SCREENSHOT_SCRIPT, _VPS_ENV,
     _auto_progress_text, _browser_script_text, _emit_progress, _local_image_data_url,
     _remote_browser_task, _remote_screenshot, _vps_browser_enabled, _vps_browser_note,
-    _vps_ok, _vps_stage, analyze_image, browser_task, leave_group, permission,
-    report_progress, screenshot, send_dm, send_image, send_voice, stop_task, switch_voice,
-    vps_exec,
+    _vps_ok, _vps_stage, analyze_image, browser_task, edit_document, leave_group,
+    permission, read_document, report_progress, screenshot, send_dm, send_document,
+    send_image, send_voice, stop_task, switch_voice, transcribe_audio, vps_exec,
+    write_document,
 )
 from liam_agent.loop import (
-    _clear_stop, _history_add, _history_get, _parse_args, _stop_requested, _system_prompt,
-    main, run_agent,
+    _clear_stop, _history_add, _history_get, _media_context, _parse_args,
+    _stop_requested, _system_prompt, main, run_agent,
 )
 from liam_agent.memory import (
     DB, _SCHEMA, _THINK_RE, _THINK_TAG_RE, _THINK_UNCLOSED_RE, _clean_fact, _clean_reply,

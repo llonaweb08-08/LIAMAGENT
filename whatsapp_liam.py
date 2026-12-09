@@ -104,6 +104,10 @@ def send_image(to: str, path: str, sender: str | None = None) -> str:
     return _post("image", to=to, path=path, sender=sender, http_timeout=120)
 
 
+def send_document(to: str, path: str, text: str = "", sender: str | None = None) -> str:
+    return _post("document", to=to, path=path, text=text, sender=sender, http_timeout=120)
+
+
 def send_voice(to: str, text: str, sender: str | None = None,
                chat: str | None = None, group: bool = False) -> str:
     """Synthesize a voice note and send it.

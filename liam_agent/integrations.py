@@ -9,10 +9,17 @@ import shlex
 import time
 
 import liam_keys
+import liam_google
 
 from ._compat import agent_mod
+from .media import (
+    edit_document as _edit_document,
+    read_document as _read_document,
+    transcribe_audio as _transcribe_audio,
+    write_document as _write_document,
+)
 from .people import OWNERS
-from .runtime import BASE_DIR, OUTBOX_DIR, _env_int, _log, _safe_remove, _unique_file
+from .runtime import BASE_DIR, MEDIA_DIR, OUTBOX_DIR, _env_int, _log, _safe_remove, _unique_file
 from .state import _clamp_timeout, _remaining_budget
 from .web import _safe_url
 
@@ -93,6 +100,40 @@ def send_image(to, prompt, sender=None):
 
 def send_voice(to, text, sender=None, chat=None, group=False):
     return agent_mod().wa.send_voice(to, text, sender=sender, chat=chat, group=group)
+
+
+def send_document(to, path, text="", sender=None):
+    return agent_mod().wa.send_document(to, path, text=text, sender=sender)
+
+
+def read_document(path):
+    try:
+        return _read_document(path)
+    except Exception as e:
+        return f"read failed: {e}"
+
+
+def write_document(name, content, format=""):
+    try:
+        path = _write_document(name, content, format)
+        return f"wrote {path}"
+    except Exception as e:
+        return f"write failed: {e}"
+
+
+def edit_document(path, content):
+    try:
+        target = _edit_document(path, content)
+        return f"wrote {target}"
+    except Exception as e:
+        return f"edit failed: {e}"
+
+
+def transcribe_audio(path):
+    try:
+        return _transcribe_audio(path)
+    except Exception as e:
+        return f"transcription failed: {e}"
 
 
 def switch_voice(voice, sender=None):
@@ -466,12 +507,13 @@ _DENIED_IMAGE_NAMES = {
 
 
 def _local_image_data_url(path):
-    # Only the agent's own outbox is a legitimate image source. BASE_DIR holds
-    # secrets and config, so it must never be exposed through this helper.
+    # Only the agent's own outbox and the inbound media folder are legitimate
+    # image sources. BASE_DIR holds secrets and config, so it must never be
+    # exposed through this helper.
     real = os.path.realpath(os.path.abspath(str(path or "")))
-    root = os.path.realpath(OUTBOX_DIR)
-    if not (real == root or real.startswith(root + os.sep)):
-        raise ValueError("local images must be inside the Liam outbox directory")
+    allowed = [os.path.realpath(OUTBOX_DIR), os.path.realpath(MEDIA_DIR)]
+    if not any(real == root or real.startswith(root + os.sep) for root in allowed):
+        raise ValueError("local images must be inside the Liam media or outbox folder")
     name = os.path.basename(real).lower()
     if name in _DENIED_IMAGE_NAMES or name.startswith("."):
         raise ValueError("that file cannot be read as an image")
@@ -480,8 +522,8 @@ def _local_image_data_url(path):
     if not os.path.isfile(real):
         raise ValueError("image not found")
     size = os.path.getsize(real)
-    if size <= 0 or size > 4 * 1024 * 1024:
-        raise ValueError("image is empty or larger than 4 MB")
+    if size <= 0 or size > 8 * 1024 * 1024:
+        raise ValueError("image is empty or larger than 8 MB")
     import mimetypes
     mime = mimetypes.guess_type(real)[0] or "image/png"
     if not mime.startswith("image/"):
@@ -493,6 +535,7 @@ def _local_image_data_url(path):
 
 def analyze_image(path_or_url, question="describe this image"):
     value = str(path_or_url or "").strip()
+    answer = ""
     try:
         if value.startswith(("http://", "https://")):
             img = _safe_url(value)
@@ -502,14 +545,22 @@ def analyze_image(path_or_url, question="describe this image"):
             {"type": "text", "text": str(question or "describe this image")[:1000]},
             {"type": "image_url", "image_url": {"url": img}},
         ]}]
-        # Vision is a MoonMath-only capability; call_model's normal fallback
-        # chain includes brains that cannot read images, so keep it empty.
+        # Vision on MoonMath is tried first; Google is the fallback below.
         message = agent_mod().call_model(
             messages, None, brain="moonmath", tools=None, budget=45, fallbacks=())
-        if message.get("_brain") in ("none", "offline"):
-            return "vision failed: no vision-capable model answered"
-        return message.get("content") or "no response"
+        if message.get("_brain") not in ("none", "offline"):
+            answer = str(message.get("content") or "").strip()
     except ValueError as e:
         return f"vision failed: {e}"
     except Exception as e:
-        return f"vision failed: {type(e).__name__}"
+        _log(f"warn: moonmath vision failed: {type(e).__name__}")
+    if answer:
+        return answer
+    # Google also sees local inbound images when MoonMath cannot answer.
+    if not value.startswith(("http://", "https://")) and os.path.isfile(value):
+        try:
+            return liam_google.describe_image(value, question)
+        except Exception as e:
+            _log(f"warn: google vision failed: {type(e).__name__}")
+            return f"vision failed: {type(e).__name__}"
+    return "vision failed: no vision-capable model answered"

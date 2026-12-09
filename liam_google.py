@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import mimetypes
 import os
 import re
 import shutil
@@ -22,6 +23,12 @@ import liam_keys
 
 API_ROOT = "https://generativelanguage.googleapis.com/v1beta/models"
 _RATE_RE = re.compile(r"rate=(\d+)", re.I)
+# Media reading uses the same key as image/voice generation. The model names
+# stay overridable so a cheaper or newer Gemini can be selected without a code
+# change. 15 MB keeps the inline request comfortably under the API limit.
+VISION_MODEL = os.environ.get("LIAM_VISION_MODEL", "gemini-2.5-flash")
+STT_MODEL = os.environ.get("LIAM_STT_MODEL", "gemini-2.5-flash")
+MEDIA_MAX_BYTES = 15 * 1024 * 1024
 
 
 class GoogleUnavailable(RuntimeError):
@@ -32,7 +39,7 @@ def _key() -> str:
     key = str(getattr(liam_keys, "GOOGLE_API_KEY", "") or "").strip()
     if not key:
         raise GoogleUnavailable(
-            "image and voice generation are not configured (GOOGLE_API_KEY is missing)"
+            "google features are not configured (GOOGLE_API_KEY is missing)"
         )
     return key
 
@@ -104,6 +111,104 @@ def _inline_part(body: dict) -> dict:
         if isinstance(inline, dict) and inline.get("data"):
             return inline
     raise RuntimeError("Google API returned no media")
+
+
+def _read_media(path: str, label: str) -> bytes:
+    real = os.path.realpath(os.path.abspath(str(path or "")))
+    if not os.path.isfile(real):
+        raise RuntimeError(f"{label} not found")
+    size = os.path.getsize(real)
+    if size <= 0:
+        raise RuntimeError(f"{label} is empty")
+    if size > MEDIA_MAX_BYTES:
+        raise RuntimeError(f"{label} is larger than 15 MB")
+    with open(real, "rb") as handle:
+        return handle.read()
+
+
+def _audio_mime(path: str) -> str:
+    ext = os.path.splitext(str(path or ""))[1].lower()
+    fallback = {
+        ".ogg": "audio/ogg", ".opus": "audio/ogg", ".mp3": "audio/mpeg",
+        ".wav": "audio/wav", ".m4a": "audio/mp4", ".aac": "audio/aac",
+        ".flac": "audio/flac",
+    }
+    mime = fallback.get(ext) or mimetypes.guess_type(str(path))[0] or "audio/ogg"
+    if mime == "audio/x-wav":
+        mime = "audio/wav"
+    if not mime.startswith("audio/"):
+        raise RuntimeError("that file is not an audio file")
+    return mime
+
+
+def _text_part(body: dict) -> str:
+    candidates = body.get("candidates") or []
+    if not candidates or not isinstance(candidates[0], dict):
+        raise RuntimeError("Google API returned no candidates")
+    content = candidates[0].get("content") or {}
+    parts = content.get("parts") or []
+    out = []
+    for part in parts:
+        if isinstance(part, dict) and part.get("text"):
+            out.append(str(part["text"]))
+    text = "\n".join(out).strip()
+    if not text:
+        raise RuntimeError("Google API returned no text")
+    return text
+
+
+def transcribe_audio(path: str) -> str:
+    """Transcribe a voice note with Gemini and return plain text."""
+    _key()
+    raw = _read_media(path, "voice note")
+    mime = _audio_mime(path)
+    body = _post(STT_MODEL, {
+        "contents": [{"parts": [
+            {"text": "Transcribe this voice note exactly as spoken. Preserve "
+                     "the speaker's words and language. If there is no speech, "
+                     "briefly describe the sounds. Return only the transcript."},
+            {"inlineData": {
+                "mimeType": mime,
+                "data": base64.b64encode(raw).decode("ascii"),
+            }},
+        ]}],
+    }, timeout=120)
+    return _text_part(body)
+
+
+def describe_image(path: str, question: str = "describe this image") -> str:
+    """Describe a local image with Gemini."""
+    _key()
+    raw = _read_media(path, "image")
+    mime = mimetypes.guess_type(str(path))[0] or "image/jpeg"
+    if not mime.startswith("image/"):
+        raise RuntimeError("that file is not an image")
+    body = _post(VISION_MODEL, {
+        "contents": [{"parts": [
+            {"text": str(question or "describe this image")[:1000]},
+            {"inlineData": {
+                "mimeType": mime,
+                "data": base64.b64encode(raw).decode("ascii"),
+            }},
+        ]}],
+    }, timeout=90)
+    return _text_part(body)
+
+
+def describe_pdf(path: str, question: str = "extract all readable text") -> str:
+    """Read a PDF with Gemini. Used when the PDF has no selectable text."""
+    _key()
+    raw = _read_media(path, "document")
+    body = _post(VISION_MODEL, {
+        "contents": [{"parts": [
+            {"text": str(question or "extract all readable text")[:1000]},
+            {"inlineData": {
+                "mimeType": "application/pdf",
+                "data": base64.b64encode(raw).decode("ascii"),
+            }},
+        ]}],
+    }, timeout=120)
+    return _text_part(body)
 
 
 def generate_image(prompt: str) -> str:

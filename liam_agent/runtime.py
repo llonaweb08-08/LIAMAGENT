@@ -16,7 +16,10 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA_DIR = os.environ.get("LIAM_DATA_DIR") or os.path.join(
     os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), "LiamWhatsApp")
 OUTBOX_DIR = os.path.join(DATA_DIR, "outbox")
-for _directory in (DATA_DIR, OUTBOX_DIR):
+# Inbound WhatsApp media is downloaded here by the bridge. It is transient:
+# the bridge prunes it, and it is deliberately not backed up to Supabase.
+MEDIA_DIR = os.path.join(DATA_DIR, "media")
+for _directory in (DATA_DIR, OUTBOX_DIR, MEDIA_DIR):
     try:
         os.makedirs(_directory, exist_ok=True)
         os.chmod(_directory, 0o700)

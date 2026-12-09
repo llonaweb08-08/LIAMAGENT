@@ -5,3 +5,7 @@ playwright==1.65.2
 edge-tts==7.3.1
 # ffmpeg (a system package, installed in the Dockerfile) converts the voice to
 # OGG/Opus; without it the MP3 edge-tts returns is still a valid voice note.
+# Inbound document reading and document creation.
+pypdf==7.3.1
+python-docx==1.2.0
+reportlab==5.1.3
