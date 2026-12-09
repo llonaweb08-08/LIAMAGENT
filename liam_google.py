@@ -25,10 +25,11 @@ API_ROOT = "https://generativelanguage.googleapis.com/v1beta/models"
 _RATE_RE = re.compile(r"rate=(\d+)", re.I)
 # Media reading uses the same key as image/voice generation. The model names
 # stay overridable so a cheaper or newer Gemini can be selected without a code
-# change. 15 MB keeps the inline request comfortably under the API limit.
+# change. Gemini caps the whole inline request at 20 MB, and base64 adds a third,
+# so 12 MB of raw media leaves room for the JSON and prompt.
 VISION_MODEL = os.environ.get("LIAM_VISION_MODEL", "gemini-2.5-flash")
 STT_MODEL = os.environ.get("LIAM_STT_MODEL", "gemini-2.5-flash")
-MEDIA_MAX_BYTES = 15 * 1024 * 1024
+MEDIA_MAX_BYTES = 12 * 1024 * 1024
 
 
 class GoogleUnavailable(RuntimeError):
@@ -121,7 +122,7 @@ def _read_media(path: str, label: str) -> bytes:
     if size <= 0:
         raise RuntimeError(f"{label} is empty")
     if size > MEDIA_MAX_BYTES:
-        raise RuntimeError(f"{label} is larger than 15 MB")
+        raise RuntimeError(f"{label} is larger than 12 MB")
     with open(real, "rb") as handle:
         return handle.read()
 
