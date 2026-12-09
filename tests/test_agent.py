@@ -1485,7 +1485,7 @@ class MediaContextTests(unittest.TestCase):
         self.assertIn("remember the milk", block)
         self.assertIn("invoice total 5", block)
         self.assertIn("[Attached audio 'voice-note'", block)
-        self.assertIn("[Attached document 'report.pdf'", block)
+        self.assertIn("[Attached document 'report.pdf' (path: C:/media/report.pdf)", block)
 
     def test_unreadable_media_gets_an_honest_marker(self):
         with mock.patch.object(
