@@ -2870,13 +2870,15 @@ function normalizeGroup(value) {
   return raw;
 }
 
-function assertAllowed(jid) {
+function assertAllowed(jid, actor) {
   const p = bareId(jid);
-  // The receive path uses dmAllowed() (owners, admins, and known members while
-  // DMs are open). Sending must accept the same people, otherwise a member who
-  // can DM Liam gets "not on the allowlist" when she replies with an image or a
-  // voice note. DM_ALLOW also carries the LIAM_DM_ALLOWLIST extras.
-  if (!DM_ALLOW.has(p) && !dmAllowed(p)) throw new BadRequest("recipient is not on the allowlist");
+  // Owners, admins and LIAM_DM_ALLOWLIST contacts may be messaged directly.
+  if (DM_ALLOW.has(p)) return;
+  // A known group member may only be messaged back in their own chat. Letting
+  // the owner DM them cold is how WhatsApp caught the bot messaging a number
+  // that had never saved her, and logged the linked device out for 6 hours.
+  if (dmOpen && knownMembers.has(p) && bareId(actor) === p) return;
+  throw new BadRequest("recipient is not on the allowlist");
 }
 
 function assertRate() {
@@ -2932,7 +2934,7 @@ async function handleAction(d, ctx = {}) {
   if (action === "send") {
     assertOwner(d);
     const to = normalizeRecipient(d.to, true);
-    if (!isGroupJid(to)) assertAllowed(to);
+    if (!isGroupJid(to)) assertAllowed(to, d.sender);
     assertRate();
     const text = String(d.text == null ? "" : d.text);
     if (!text.trim()) throw new BadRequest("message is empty");
@@ -2944,7 +2946,7 @@ async function handleAction(d, ctx = {}) {
   if (action === "image") {
     assertOwner(d);
     const to = normalizeRecipient(d.to, true);
-    if (!isGroupJid(to)) assertAllowed(to);
+    if (!isGroupJid(to)) assertAllowed(to, d.sender);
     assertRate();
     const file = assertOutbox(d.path);
     const caption = String(d.text || "").slice(0, 1024);
@@ -2960,7 +2962,7 @@ async function handleAction(d, ctx = {}) {
     const actor = bareId(d.sender);
     if (!/^\d{6,20}$/.test(actor)) throw new BadRequest("missing sender context");
     const to = normalizeRecipient(d.to, true);
-    if (!isGroupJid(to)) assertAllowed(to);
+    if (!isGroupJid(to)) assertAllowed(to, actor);
     if (!OWNERS.includes(actor)) {
       const chat = normalizeRecipient(d.chat, true);
       if (chat !== to) throw new BadRequest("you can only send a voice note to this chat");

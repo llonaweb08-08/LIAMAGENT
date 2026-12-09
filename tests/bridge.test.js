@@ -692,14 +692,16 @@ test('bridge endpoint security and actions', async (t) => {
     assert.equal(phone, '2348000000006');
   });
 
-  await t.test('sending is allowed to anyone who can DM Liam', async () => {
+  await t.test('known members can only be messaged in their own chat', async () => {
     const known = '2348111111111';
     bridge.setDmOpen(false);
     bridge.rememberKnownMember(known);
-    assert.throws(() => bridge.assertAllowed(known), /allowlist/, 'closed DMs reject a known member');
+    assert.throws(() => bridge.assertAllowed(known, known), /allowlist/, 'closed DMs reject a known member even in their own chat');
     bridge.setDmOpen(true);
-    assert.doesNotThrow(() => bridge.assertAllowed(known), 'open DMs allow a known member');
-    assert.throws(() => bridge.assertAllowed('2348999999999'), /allowlist/, 'an unknown number is still rejected');
+    assert.doesNotThrow(() => bridge.assertAllowed(known, known), 'open DMs allow a reply to the member');
+    assert.throws(() => bridge.assertAllowed(known, OWNER), /allowlist/, 'a known member cannot be cold-DMed by someone else');
+    assert.throws(() => bridge.assertAllowed('2348999999999', OWNER), /allowlist/, 'an unknown number is still rejected');
+    assert.doesNotThrow(() => bridge.assertAllowed('2347000000009', OWNER), 'the DM allowlist is still allowed');
     bridge.setDmOpen(false);
   });
 
