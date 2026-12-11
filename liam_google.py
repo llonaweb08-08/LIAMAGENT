@@ -158,23 +158,62 @@ def _text_part(body: dict) -> str:
     return text
 
 
+# WhatsApp voice notes are OGG containers around the Opus codec. Gemini's
+# audio input accepts OGG Vorbis, not Opus, so a raw .ogg note can be rejected
+# even though the upload and the file are valid. ffmpeg (installed in the
+# image) converts it to a small mono WAV that Gemini always accepts.
+_STT_TRANSCODE_EXTS = (".ogg", ".opus", ".oga")
+
+
+def _stt_media(path: str) -> tuple[str, str, str]:
+    """Return (readable path, mimetype, temporary path to delete)."""
+    mime = _audio_mime(path)
+    ext = os.path.splitext(str(path or ""))[1].lower()
+    if ext not in _STT_TRANSCODE_EXTS and mime != "audio/ogg":
+        return path, mime, ""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        # No converter on this host: try the original and let the provider
+        # answer honestly rather than refusing to attempt a transcription.
+        return path, mime, ""
+    out = _unique(".wav")
+    try:
+        result = subprocess.run(
+            [ffmpeg, "-y", "-i", str(path), "-vn", "-ac", "1", "-ar", "16000",
+             "-c:a", "pcm_s16le", out],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+        if result.returncode == 0 and os.path.getsize(out) > 0:
+            return out, "audio/wav", out
+    except (OSError, subprocess.SubprocessError):
+        pass
+    _remove(out)
+    return path, mime, ""
+
+
 def transcribe_audio(path: str) -> str:
     """Transcribe a voice note with Gemini and return plain text."""
     _key()
-    raw = _read_media(path, "voice note")
-    mime = _audio_mime(path)
-    body = _post(STT_MODEL, {
-        "contents": [{"parts": [
-            {"text": "Transcribe this voice note exactly as spoken. Preserve "
-                     "the speaker's words and language. If there is no speech, "
-                     "briefly describe the sounds. Return only the transcript."},
-            {"inlineData": {
-                "mimeType": mime,
-                "data": base64.b64encode(raw).decode("ascii"),
-            }},
-        ]}],
-    }, timeout=120)
-    return _text_part(body)
+    read_path, mime, temporary = _stt_media(path)
+    try:
+        raw = _read_media(read_path, "voice note")
+        body = _post(STT_MODEL, {
+            "contents": [{"parts": [
+                {"text": "Transcribe this voice note exactly as spoken. Preserve "
+                         "the speaker's words and language. If there is no speech, "
+                         "briefly describe the sounds. Return only the transcript."},
+                {"inlineData": {
+                    "mimeType": mime,
+                    "data": base64.b64encode(raw).decode("ascii"),
+                }},
+            ]}],
+        }, timeout=120)
+        return _text_part(body)
+    finally:
+        if temporary:
+            _remove(temporary)
 
 
 def describe_image(path: str, question: str = "describe this image") -> str:

@@ -10,13 +10,15 @@ import os
 import re
 import shlex
 import socket
+import ssl
 import urllib.parse
 import urllib.request
 
 import liam_keys
 
 from .runtime import (
-    BASE_DIR, FILE_READ_MAX, SHELL_OUTPUT_MAX, _atomic_write_text, _env_int,
+    BASE_DIR, FILE_READ_MAX, SHELL_OUTPUT_MAX, VPS_EXEC_MAX,
+    _atomic_write_text, _env_int,
 )
 from .state import _clamp_timeout
 
@@ -39,6 +41,10 @@ SEARCH_TIMEOUT = _env_int("LIAM_SEARCH_TIMEOUT", 15, 5, 120)
 
 def _safe_url(url: str) -> str:
     """Only allow public http(s) targets; block file://, localhost and SSRF."""
+    # A value returned by this function already passed the check and carries
+    # the vetted address. Reuse it instead of paying for a second DNS lookup.
+    if isinstance(url, _SafeUrl) and getattr(url, "pinned_ip", ""):
+        return url
     value = str(url or "").strip()
     try:
         parsed = urllib.parse.urlparse(value)
@@ -77,11 +83,16 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Re-run the SSRF check on every redirect target."""
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        _safe_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        safe = _safe_url(newurl)
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None:
+            # Hand the validated address to the connection handler. It must
+            # dial this IP, not resolve the hostname a second time.
+            new._liam_safe = safe
+        return new
 
 
-def _pinned_connection(scheme, base):
+def _pinned_connection(base, pinned_ip):
     """Build a connection class that dials the vetted IP, not a fresh lookup.
 
     Keeping the original host on the connection preserves the Host header and
@@ -96,23 +107,25 @@ def _pinned_connection(scheme, base):
             self._create_connection = self._pinned_create_connection
 
         def _pinned_create_connection(self, address, timeout=None, source_address=None):
-            host, port = address
-            netloc = f"[{host}]" if ":" in host else host
-            safe = _safe_url(f"{scheme}://{netloc}:{port}")
+            _host, port = address
             return socket.create_connection(
-                (safe.pinned_ip, port), timeout, source_address)
+                (pinned_ip, port), timeout, source_address)
 
     return _PinnedConnection
 
 
 class _PinnedHTTPHandler(urllib.request.HTTPHandler):
     def http_open(self, req):
-        return self.do_open(_pinned_connection("http", http.client.HTTPConnection), req)
+        safe = getattr(req, "_liam_safe", None) or _safe_url(req.full_url)
+        return self.do_open(
+            _pinned_connection(http.client.HTTPConnection, safe.pinned_ip), req)
 
 
 class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
-        return self.do_open(_pinned_connection("https", http.client.HTTPSConnection), req)
+        safe = getattr(req, "_liam_safe", None) or _safe_url(req.full_url)
+        return self.do_open(
+            _pinned_connection(http.client.HTTPSConnection, safe.pinned_ip), req)
 
 
 def _build_opener():
@@ -128,6 +141,7 @@ def _build_opener():
 def _open_url(url, timeout=None, headers=None):
     safe = _safe_url(url)
     request = urllib.request.Request(str(safe), headers=dict(headers or {}))
+    request._liam_safe = safe
     return _build_opener().open(request, timeout=timeout or _generous_timeout("LIAM_WEB_TIMEOUT"))
 
 
@@ -148,6 +162,7 @@ def _http_json(url, payload=None, headers=None, timeout=None):
         request_headers["Content-Type"] = "application/json"
     safe = _safe_url(url)
     request = urllib.request.Request(str(safe), data=data, headers=request_headers)
+    request._liam_safe = safe
     with _build_opener().open(
             request, timeout=timeout or _generous_timeout("LIAM_WEB_TIMEOUT")) as response:
         return json.loads(response.read().decode("utf-8", "replace"))
@@ -356,7 +371,7 @@ def web_search(query):
     return "search failed - " + "; ".join(failures[:3])
 
 
-def _box_exec(command, timeout=120, sender=None):
+def _box_exec(command, timeout=None, sender=None):
     """Run a command on the InstaBox VM through the bridge tool endpoint.
 
     Shell and file work no longer run on the local host, the machine that holds
@@ -365,7 +380,13 @@ def _box_exec(command, timeout=120, sender=None):
     """
     from ._compat import agent_mod
     agent = agent_mod()
-    seconds = _generous_timeout("LIAM_SHELL_TIMEOUT", float(timeout or 3600))
+    # A timeout the model asked for is authoritative; the env var is only the
+    # default when the call did not specify one. Either way the InstaBox API
+    # rejects anything above VPS_EXEC_MAX (600) outright, which used to make
+    # every default shell call fail before the command even started.
+    seconds = (_clamp_timeout(float(timeout)) if timeout is not None
+               else _generous_timeout("LIAM_SHELL_TIMEOUT"))
+    seconds = max(1.0, min(float(VPS_EXEC_MAX), seconds))
     return str(agent.wa.vps_exec(
         str(command or ""), timeout=seconds, cwd="", sender=sender or agent.OWNERS[0],
         chat=agent.OWNERS[0], group=False) or "")
@@ -377,7 +398,7 @@ def _box_script_exec(script, timeout=120, sender=None) -> str:
     from ._compat import agent_mod
     agent = agent_mod()
     path = _integrations._vps_stage("liam_tool_%s.py" % os.urandom(6).hex(), str(script or ""))
-    seconds = _clamp_timeout(timeout)
+    seconds = max(1.0, min(float(VPS_EXEC_MAX), _clamp_timeout(timeout)))
     # Remove the staged script in the same exec: a follow-up call would wake the
     # VM again and every file_read/email left another copy behind on its disk.
     quoted_path = shlex.quote(path)
@@ -445,8 +466,15 @@ def shell_exec(command, timeout=None):
     if len(text) > 8000:
         return "command is too long"
     try:
-        out = _box_exec(text, timeout if timeout is not None else 3600)
+        out = _box_exec(text, timeout)
     except Exception as e:
+        # ToolError messages are written for the model and contain no secrets
+        # (the bridge never returns a token, URL or traceback). Showing the
+        # detail turns an opaque "ToolError" into an actionable cause; other
+        # exception types stay type-only in case they carry local paths.
+        detail = str(e).strip().splitlines()[0][:300] if str(e).strip() else ""
+        if type(e).__name__ == "ToolError" and detail:
+            return f"exec failed: {detail}"
         return f"exec failed: {type(e).__name__}"
     # A chatty command (find /, journalctl, a build log) must not push the whole
     # turn over the model's context or the bridge frame budget.
@@ -523,8 +551,14 @@ def email_read(folder="INBOX", limit=5):
         return "\n".join(entries)[:8000]
     except imaplib.IMAP4.error:
         return "email read failed: the mail server rejected the login or folder"
+    except (socket.timeout, TimeoutError):
+        return "email read failed: the mail server timed out"
+    except ssl.SSLError:
+        return "email read failed: the secure connection to the mail server failed"
+    except (ConnectionError, OSError):
+        return "email read failed: could not reach the mail server"
     except Exception as e:
-        return f"email read failed: {type(e).__name__}"
+        return f"email read failed: {type(e).__name__}: {str(e)[:120]}"
     finally:
         if mail is not None:
             try:

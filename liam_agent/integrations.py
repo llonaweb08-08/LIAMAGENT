@@ -505,7 +505,14 @@ def browser_task(script, sender=None, chat="", group=False):
         # The browser runs on the InstaBox VM. When a box is configured the
         # local host must not quietly run Chromium: that would starve the
         # WhatsApp socket and the agent on the same container.
-        result = remote(script)
+        try:
+            result = remote(script)
+        except Exception as e:
+            # Same cooldown as screenshot: a failed VM must not be hammered on
+            # every later call for the next ten minutes.
+            note(False)
+            _log(f"warn: remote browser task failed: {type(e).__name__}")
+            raise
         note(True)
         return result
     if _vps_browser_vm_only():

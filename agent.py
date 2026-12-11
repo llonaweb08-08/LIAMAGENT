@@ -70,7 +70,7 @@ from liam_agent.integrations import (
 )
 from liam_agent.loop import (
     _clear_stop, _history_add, _history_get, _media_context, _parse_args,
-    _stop_requested, _system_prompt, main, run_agent,
+    _quoted_context, _stop_requested, _system_prompt, main, run_agent,
 )
 from liam_agent.memory import (
     DB, _SCHEMA, _THINK_RE, _THINK_TAG_RE, _THINK_UNCLOSED_RE, _clean_fact, _clean_reply,

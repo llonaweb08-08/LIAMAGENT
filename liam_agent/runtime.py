@@ -82,6 +82,9 @@ def _atomic_write_text(path: str, value: str, mode: int = 0o600) -> None:
 TOOL_RESULT_MAX = 8000
 FILE_READ_MAX = 20000
 SHELL_OUTPUT_MAX = 4000
+# InstaBox rejects an exec whose timeoutSeconds is above 600, so every caller
+# must stay inside that hard server limit rather than the longer turn budget.
+VPS_EXEC_MAX = 600
 MAX_STEPS = 200           # assistant turns per request (the turn budget is the real cap)
 MAX_TOOL_CALLS = 500      # tool executions per request (the turn budget is the real cap)
 HISTORY_TURNS = 5     # user/assistant pairs of short-term memory per chat

@@ -224,6 +224,7 @@ def recall_all(sender=None, group=""):
 
 def clear_memory(user=None, sender=None):
     from ._compat import agent_mod
+    from . import state
     owner = agent_mod()._is_owner(sender)
     target = str(user or "").strip()
     if target.lower() in ("me", "myself", "owner", "the owner", "him"):
@@ -235,29 +236,40 @@ def clear_memory(user=None, sender=None):
             if target.upper() in ("", "ALL", "*", "EVERYONE"):
                 if not owner:
                     target = _norm_user(sender)
+                    chat = _chat_key(sender)
                     cur = c.execute("DELETE FROM mem WHERE user=?", (target,))
-                    c.execute("DELETE FROM chat_history WHERE chat=?", (target,))
-                    c.execute("DELETE FROM active_task WHERE chat=?", (target,))
+                    hist = c.execute("DELETE FROM chat_history WHERE chat=?", (chat,))
+                    task = c.execute("DELETE FROM active_task WHERE chat=?", (chat,))
                     c.commit()
-                    return (f"wiped your memory ({cur.rowcount} facts)" if cur.rowcount
-                            else "you had nothing saved")
+                    state._HISTORY.pop(chat, None)
+                    if cur.rowcount or hist.rowcount or task.rowcount:
+                        return (f"wiped your memory ({cur.rowcount} facts, "
+                                f"{hist.rowcount} chats)")
+                    return "you had nothing saved"
                 if not target:
                     return "say which person, or pass user='ALL' to wipe everyone"
                 cur = c.execute("DELETE FROM mem")
-                c.execute("DELETE FROM chat_history")
+                hist = c.execute("DELETE FROM chat_history")
                 c.execute("DELETE FROM active_task")
                 c.commit()
-                return (f"wiped everyone's memory ({cur.rowcount} facts)" if cur.rowcount
-                        else "memory was already empty")
-            target = _norm_user(target)
-            if not owner and target != _norm_user(sender):
+                state._HISTORY.clear()
+                if cur.rowcount or hist.rowcount:
+                    return (f"wiped everyone's memory ({cur.rowcount} facts, "
+                            f"{hist.rowcount} chats)")
+                return "memory was already empty"
+            user_key = _norm_user(target)
+            if not owner and user_key != _norm_user(sender):
                 return "you can only clear your own memory"
-            cur = c.execute("DELETE FROM mem WHERE user=?", (target,))
-            c.execute("DELETE FROM chat_history WHERE chat=?", (target,))
-            c.execute("DELETE FROM active_task WHERE chat=?", (target,))
+            chat = _chat_key(target)
+            cur = c.execute("DELETE FROM mem WHERE user=?", (user_key,))
+            hist = c.execute("DELETE FROM chat_history WHERE chat=?", (chat,))
+            task = c.execute("DELETE FROM active_task WHERE chat=?", (chat,))
             c.commit()
-            return (f"memory wiped for {target} ({cur.rowcount} facts)" if cur.rowcount
-                    else f"nothing saved for {target}")
+            state._HISTORY.pop(chat, None)
+            if cur.rowcount or hist.rowcount or task.rowcount:
+                return (f"memory wiped for {chat} ({cur.rowcount} facts, "
+                        f"{hist.rowcount} chats)")
+            return f"nothing saved for {chat}"
     except sqlite3.Error as e:
         _log(f"[memory] delete failed: {e}")
         return "couldn't wipe that - memory is unavailable right now"

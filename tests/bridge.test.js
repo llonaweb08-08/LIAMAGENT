@@ -794,6 +794,61 @@ test('bridge endpoint security and actions', async (t) => {
     assert.equal(bridge.inboundMediaKind('videoMessage'), '');
   });
 
+  await t.test('reads quoted text as untrusted context', async () => {
+    const content = {
+      extendedTextMessage: {
+        text: 'Liam look at what they said',
+        contextInfo: {
+          stanzaId: 'QUOTED-TEXT',
+          participant: '2348000000000@s.whatsapp.net',
+          quotedMessage: { conversation: 'we meet at eight' },
+        },
+      },
+    };
+    const quote = bridge.quotedMessageContent(content, 'extendedTextMessage');
+    assert.equal(quote.type, 'conversation');
+    const ctx = await bridge.quotedContext({}, content, 'extendedTextMessage', GROUP);
+    assert.equal(ctx.t, 'we meet at eight');
+    assert.equal(ctx.w, '2348000000000');
+    assert.deepEqual(ctx.m, []);
+    assert.equal(
+      await bridge.quotedContext({}, { conversation: 'no quote here' }, 'conversation', GROUP),
+      null);
+  });
+
+  await t.test('downloads quoted images and voice notes', async () => {
+    const cases = [
+      { part: { imageMessage: { mimetype: 'image/jpeg' } }, type: 'imageMessage', kind: 'image' },
+      { part: { audioMessage: { mimetype: 'audio/ogg; codecs=opus' } }, type: 'audioMessage', kind: 'audio' },
+    ];
+    for (const item of cases) {
+      const content = {
+        extendedTextMessage: {
+          text: 'what is this',
+          contextInfo: {
+            stanzaId: `QUOTED-${item.kind}`,
+            participant: '2348111111111@s.whatsapp.net',
+            quotedMessage: item.part,
+          },
+        },
+      };
+      const ctx = await bridge.quotedContext({}, content, 'extendedTextMessage', GROUP);
+      assert.equal(ctx.m.length, 1, `${item.kind} must be downloaded`);
+      assert.equal(ctx.m[0].k, item.kind);
+      assert.equal(path.dirname(ctx.m[0].p), bridge.MEDIA_DIR);
+    }
+  });
+
+  await t.test('agent payload carries the quoted message', () => {
+    const quoted = { t: 'the quoted text', m: [], w: '2348111111111' };
+    const payload = bridge.buildAgentPayload(
+      7, 'what did they say', '2348111111111', true, GROUP, true, false, { quoted });
+    assert.equal(payload.i, 7);
+    assert.equal(payload.q, quoted);
+    assert.equal(payload.m, true);
+    assert.equal(payload.r, false);
+  });
+
   await t.test('labels media with a plain marker', async () => {
     assert.equal(bridge.mediaPlaceholder({ audioMessage: {} }, 'audioMessage'), '[sent a voice note]');
     assert.equal(bridge.mediaPlaceholder({ imageMessage: {} }, 'imageMessage'), '[sent an image]');

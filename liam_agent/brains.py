@@ -256,7 +256,12 @@ def check_key(brain=None, key=1, sender=None):
     a = agent_mod()
     if not a._is_owner(sender):
         return "only the owner can check keys"
-    name = a._normalize_brain(brain) or "moonmath"
+    raw_brain = str(brain or "").strip()
+    name = a._normalize_brain(raw_brain)
+    # An explicit unknown name must not silently probe the default brain.
+    if raw_brain and not name:
+        return f"unknown brain '{brain}'"
+    name = name or "moonmath"
     p = a.BRAINS.get(name)
     if not p:
         return f"unknown brain '{brain}'"
@@ -477,6 +482,11 @@ def call_model(messages, sender, brain=None, tools=None, budget=None, fallbacks=
             if (attempts >= MAX_ATTEMPTS or used_here >= allowance
                     or time.monotonic() >= deadline - 1):
                 break
+            # The plan was built before this turn started. A 402/429 on an
+            # earlier entry flags the whole key, so re-check here instead of
+            # retrying it on the fallback model.
+            if a._key_exhausted(b, key):
+                continue
             attempts += 1
             used_here += 1
             use_tools = bool(tools)

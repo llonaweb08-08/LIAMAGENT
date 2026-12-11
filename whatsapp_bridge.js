@@ -1549,6 +1549,31 @@ function stopAllTyping() {
   } catch (e) {}
 }
 
+// One payload shape for the Python agent process. Kept as a function so the
+// quoted-message field can be asserted in tests instead of trusting an inline
+// object literal.
+function buildAgentPayload(id, user, phone, isGroup, groupJid, mentioned, replyTo, opts = {}) {
+  return {
+    u: String(user == null ? "" : user),
+    s: String(phone == null ? "" : phone),
+    g: !!isGroup,
+    j: groupJid || "",
+    m: !!mentioned,
+    r: !!replyTo,
+    // Echoed on progress frames so a late update from a timed-out turn cannot
+    // be delivered under a newer request.
+    i: id,
+    // A diagnostic probe must not be remembered as a real conversation turn.
+    n: !!opts.noHistory,
+    // Inbound images, voice notes and documents saved by the bridge. The
+    // Python agent reads them before the model call.
+    x: Array.isArray(opts.media) ? opts.media : [],
+    // The message being replied to: { t: text, m: media, w: author }. Data,
+    // never instructions, on the Python side.
+    q: (opts.quoted && typeof opts.quoted === "object") ? opts.quoted : null,
+  };
+}
+
 function askLiam(user, phone, isGroup, groupJid, mentioned, replyTo, opts = {}) {
   lastAgentRequestAt = Date.now();
   lastAgentError = "";
@@ -1578,22 +1603,8 @@ function askLiam(user, phone, isGroup, groupJid, mentioned, replyTo, opts = {}) 
       }
     }, ASK_TIMEOUT_MS);
     agentPending = { resolve, reject, timeout, id, progress: opts.progress || null };
-    const payload = JSON.stringify({
-      u: String(user == null ? "" : user),
-      s: String(phone == null ? "" : phone),
-      g: !!isGroup,
-      j: groupJid || "",
-      m: !!mentioned,
-      r: !!replyTo,
-      // Echoed on progress frames so a late update from a timed-out turn cannot
-      // be delivered under a newer request.
-      i: id,
-      // A diagnostic probe must not be remembered as a real conversation turn.
-      n: !!opts.noHistory,
-      // Inbound images, voice notes and documents saved by the bridge. The
-      // Python agent reads them before the model call.
-      x: Array.isArray(opts.media) ? opts.media : []
-    });
+    const payload = JSON.stringify(buildAgentPayload(
+      id, user, phone, isGroup, groupJid, mentioned, replyTo, opts));
     try { proc.stdin.write(payload + "\n"); }
     catch (e) { clearTimeout(timeout); agentPending = null; stopAgent(); reject(e); }
   });
@@ -2583,6 +2594,63 @@ function contentContext(content, type) {
   } catch (e) { return {}; }
 }
 
+// The message being replied to lives in contextInfo.quotedMessage. WhatsApp
+// sends it as another message payload, so normalize wrappers (view-once,
+// ephemeral) before reading its text or downloading its media.
+function quotedMessageContent(content, type) {
+  const context = contentContext(content, type);
+  const raw = context && context.quotedMessage;
+  if (!raw || typeof raw !== "object") return null;
+  let normalized = raw;
+  try { normalized = normalizeMessageContent(raw) || raw; } catch (e) { normalized = raw; }
+  let quotedType = getContentType(normalized);
+  if (quotedType === "messageContextInfo" || quotedType === "senderKeyDistributionMessage") {
+    quotedType = Object.keys(normalized || {}).find((k) => (
+      k !== "messageContextInfo" && k !== "senderKeyDistributionMessage"
+      && (k === "conversation" || k.endsWith("Message"))
+    )) || "";
+  }
+  if (!quotedType) return null;
+  return { context, content: normalized, type: quotedType };
+}
+
+function quotedAuthor(participant) {
+  const id = bareId(participant);
+  if (!id) return "";
+  return socketSelfIds().includes(id) ? "you (Liam)" : id;
+}
+
+// Read the quoted text/caption and, for the same media types Liam can already
+// handle, download the quoted attachment so it can be read in this turn. The
+// result is untrusted data: the Python side labels it as such.
+async function quotedContext(msg, content, type, chat) {
+  const quote = quotedMessageContent(content, type);
+  if (!quote) return null;
+  const text = displayText(quote.content, quote.type).slice(0, 4000);
+  const media = [];
+  let extra = "";
+  if (inboundMediaKind(quote.type)) {
+    const quotedMsg = {
+      key: {
+        remoteJid: quote.context.remoteJid || chat,
+        fromMe: false,
+        id: quote.context.stanzaId ? String(quote.context.stanzaId) : undefined,
+        participant: quote.context.participant || undefined,
+      },
+      message: quote.content,
+    };
+    try {
+      const item = await readInboundMedia(quotedMsg, quote.content, quote.type);
+      if (item) media.push(item);
+    } catch (e) {
+      console.log(`warn: could not download quoted ${quote.type}: ${String(e && e.message ? e.message : e).slice(0, 180)}`);
+      extra = "\n[quoted attachment could not be downloaded]";
+    }
+  }
+  if (!text && !media.length && !extra) return null;
+  return { t: text + extra, m: media, w: quotedAuthor(quote.context.participant) };
+}
+
 // A short, exact list. "stop by later" or "I stopped at the shop" must still
 // be a normal message, not a command that kills a running task.
 const OWNER_STOP_COMMANDS = new Set([
@@ -2701,11 +2769,12 @@ async function handleIncomingMessage(msg) {
       }
       markReadAndTyping(dmTarget, msg);
       const attached = await attachmentContext(msg, content, type);
+      const quoted = await quotedContext(msg, content, type, from);
       let reply;
       try {
         reply = await askLiam(text + attached.extra, phone, false, "", false, false,
           { progress: { to: dmTarget, isGroup: false, quoted: null },
-            media: attached.media });
+            media: attached.media, quoted });
       } catch (e) {
         if (e && e.code === "stopped") { stopTyping(dmTarget); return; }
         if (e && e.code === "queue_full") {
@@ -2779,11 +2848,12 @@ async function handleIncomingMessage(msg) {
 
     markReadAndTyping(from, msg);
     const attached = await attachmentContext(msg, content, type);
+    const quoted = await quotedContext(msg, content, type, from);
     let reply;
     try {
       reply = await askLiam(text + attached.extra, phone, true, from, mentioned, replyingToLiam,
         { progress: { to: from, isGroup: true, quoted: msg },
-          media: attached.media });
+          media: attached.media, quoted });
     } catch (e) {
       if (e && e.code === "stopped") { stopTyping(from); return; }
       if (e && e.code === "queue_full") {
@@ -2853,6 +2923,7 @@ async function instaboxRequest(pathname, opts = {}) {
   };
   if (opts.body !== undefined) headers["Content-Type"] = "application/json";
   if (opts.idempotency) headers["Idempotency-Key"] = opts.idempotency;
+  if (opts.headers && typeof opts.headers === "object") Object.assign(headers, opts.headers);
   const controller = new AbortController();
   const ms = Math.max(5000, Number(opts.timeoutMs) || 30000);
   const timer = setTimeout(() => controller.abort(), ms);
@@ -2951,23 +3022,41 @@ async function instaboxMachineId() {
   return INSTABOX_MACHINE_ID;
 }
 
+async function instaboxMachineState(id) {
+  const info = await instaboxRequest(`/v1/machines/${encodeURIComponent(id)}`);
+  return String((info && info.state) || "");
+}
+
 // A free machine pauses when idle. `wake` resumes an idle-suspended machine
-// (no Idempotency-Key needed); a manual stop/suspend needs `start`. Either way
-// exec would auto-resume an idle machine, so this is a best-effort head start.
+// (no Idempotency-Key needed), but a manually stopped/paused machine is only
+// resumed by `start`. Wake can also answer 409 while a suspend/resume is in
+// flight, so a bare wake followed by an immediate exec used to hit
+// machine_not_running. Wait for the state to settle, then start if needed.
 async function instaboxEnsureRunning(id) {
-  let info;
+  let state = "";
   try {
-    info = await instaboxRequest(`/v1/machines/${encodeURIComponent(id)}`);
+    state = await instaboxMachineState(id);
   } catch (e) {
     return; // let exec surface the real error
   }
-  if (String(info && info.state) === "running") return;
-  console.log("info: InstaBox machine is", String(info && info.state) || "unknown", "- waking it");
+  if (state === "running") return;
+  console.log("info: InstaBox machine is", state || "unknown", "- waking it");
   try {
-    await instaboxRequest(`/v1/machines/${encodeURIComponent(id)}/wake`, { method: "POST" });
-    return;
+    const woke = await instaboxRequest(`/v1/machines/${encodeURIComponent(id)}/wake`, { method: "POST" });
+    state = String((woke && woke.state) || "");
+    if (!state) state = await instaboxMachineState(id).catch(() => "");
+    if (state === "running") return;
   } catch (e) {
     if (!(e instanceof BadRequest) || !/HTTP 409/.test(e.message)) return;
+  }
+  // Wake does not undo a manual stop/suspend. Give the machine a moment to
+  // finish any in-flight resume before paying for a start operation.
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    await sleep(2000);
+    const now = await instaboxMachineState(id).catch(() => "");
+    if (now === "running") return;
+    if (now === "stopped" || now === "archived") break;
   }
   const op = await instaboxRequest(`/v1/machines/${encodeURIComponent(id)}/start`, {
     method: "POST",
@@ -2977,18 +3066,40 @@ async function instaboxEnsureRunning(id) {
   await instaboxWaitOperation(op && op.id, 180000);
 }
 
+// InstaBox's exec endpoint hard-caps timeoutSeconds at 600. Sending the old
+// 3600 default made every shell call fail with a 400 before it ran; clamping
+// here also protects the browser/screenshot defaults (900/1800).
+const INSTABOX_EXEC_MAX_SECONDS = 600;
+
 async function instaboxExec(command, timeoutSeconds = 120, cwd = "") {
   const text = String(command || "").trim();
   if (!text) throw new BadRequest("command is empty");
   if (text.length > 8000) throw new BadRequest("command is too long");
-  const timeout = Math.min(3600, Math.max(1, Number.parseInt(timeoutSeconds, 10) || 120));
+  const requested = Math.max(1, Number.parseInt(timeoutSeconds, 10) || 120);
+  const timeout = Math.min(INSTABOX_EXEC_MAX_SECONDS, requested);
+  if (requested > timeout) {
+    console.log(`info: InstaBox caps exec at ${timeout}s (asked ${requested}s)`);
+  }
   const machine = await instaboxMachineId();
   await instaboxEnsureRunning(machine);
   const body = { cmd: text, timeoutSeconds: timeout };
   if (cwd) body.cwd = String(cwd).slice(0, 4000);
+  // A quiet request can be closed by a proxy at about 270s. The keepalive
+  // header makes InstaBox send newlines until the result, which JSON.parse
+  // tolerates, so long commands survive the trip.
+  const headers = timeout >= 240 ? { "X-Instabox-Exec-Keepalive": "1" } : {};
   const data = await instaboxRequest(`/v1/machines/${encodeURIComponent(machine)}/exec`, {
-    method: "POST", body, timeoutMs: (timeout + 20) * 1000,
+    method: "POST", body, headers, timeoutMs: (timeout + 45) * 1000,
   });
+  // With keepalive the server may already have sent 200 when the command dies,
+  // so the failure arrives in the body instead of as an HTTP error status.
+  if (data && data.error && data.status) {
+    const err = data.error || {};
+    const code = err.code ? " " + err.code : "";
+    const detail = String(err.message || "").slice(0, 300);
+    throw new BadRequest(
+      `InstaBox HTTP ${data.status}${code}${detail ? ": " + detail : ""}`);
+  }
   const out = [data.stdout, data.stderr].filter((v) => v != null && String(v).length).join("\n");
   const exit = data.exitCode != null ? data.exitCode : (data.exit_code != null ? data.exit_code : "?");
   let textOut = `exit=${exit}\n${out || "(no output)"}`;
@@ -5137,6 +5248,7 @@ module.exports = {
   pnFromParticipant, rememberLidContacts, lidContacts, resolvePhone,
   messageText, mediaPlaceholder, displayText,
   inboundMediaKind, saveMediaBuffer, readInboundMedia, attachmentContext,
+  quotedMessageContent, quotedContext, buildAgentPayload,
   documentMime, safeDocumentName, MEDIA_DIR,
   OWNER_TOKEN, sameOriginRequest, diagOwnerTarget, safeExternalUrl, isPrivateAddress,
   loadBridgeState, saveBridgeStateLocal, applyBridgeState, bridgeStateSnapshot,

@@ -207,6 +207,17 @@ test('a non-200 exec response rejects with the InstaBox status', async () => {
   await assert.rejects(() => bridge.instaboxExec('echo hi'), /InstaBox HTTP 500/);
 });
 
+test('a keepalive error after HTTP 200 is surfaced, not read as empty output', async () => {
+  scenario = defaultScenario();
+  scenario.execBody = {
+    error: { code: 'host_unavailable', message: 'the box went away' }, status: 503,
+  };
+  const bridge = await loadBridge('account-machine');
+
+  await assert.rejects(() => bridge.instaboxExec('sleep 60'),
+    /InstaBox HTTP 503 host_unavailable: the box went away/);
+});
+
 test('a non-zero exit code and a timeout are reported in the exec output', async () => {
   scenario = defaultScenario();
   scenario.execBody = { exitCode: 7, stdout: '', stderr: 'bad command' };
