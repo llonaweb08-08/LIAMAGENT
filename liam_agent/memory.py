@@ -34,6 +34,10 @@ _ACTIVE_SCHEMA = """CREATE TABLE IF NOT EXISTS active_task(
     updated REAL NOT NULL DEFAULT 0
 )"""
 
+# A task older than this belongs to an abandoned conversation. Re-injecting it
+# forever made Liam resume something the person had long moved on from.
+ACTIVE_TASK_TTL = 24 * 3600
+
 
 def _connect():
     c = sqlite3.connect(DB, timeout=10)
@@ -230,7 +234,10 @@ def clear_memory(user=None, sender=None):
         with closing(_connect()) as c:
             if target.upper() in ("", "ALL", "*", "EVERYONE"):
                 if not owner:
-                    cur = c.execute("DELETE FROM mem WHERE user=?", (_norm_user(sender),))
+                    target = _norm_user(sender)
+                    cur = c.execute("DELETE FROM mem WHERE user=?", (target,))
+                    c.execute("DELETE FROM chat_history WHERE chat=?", (target,))
+                    c.execute("DELETE FROM active_task WHERE chat=?", (target,))
                     c.commit()
                     return (f"wiped your memory ({cur.rowcount} facts)" if cur.rowcount
                             else "you had nothing saved")
@@ -238,6 +245,7 @@ def clear_memory(user=None, sender=None):
                     return "say which person, or pass user='ALL' to wipe everyone"
                 cur = c.execute("DELETE FROM mem")
                 c.execute("DELETE FROM chat_history")
+                c.execute("DELETE FROM active_task")
                 c.commit()
                 return (f"wiped everyone's memory ({cur.rowcount} facts)" if cur.rowcount
                         else "memory was already empty")
@@ -246,6 +254,7 @@ def clear_memory(user=None, sender=None):
                 return "you can only clear your own memory"
             cur = c.execute("DELETE FROM mem WHERE user=?", (target,))
             c.execute("DELETE FROM chat_history WHERE chat=?", (target,))
+            c.execute("DELETE FROM active_task WHERE chat=?", (target,))
             c.commit()
             return (f"memory wiped for {target} ({cur.rowcount} facts)" if cur.rowcount
                     else f"nothing saved for {target}")
@@ -315,6 +324,9 @@ def set_active_task(chat, status="running", detail=""):
                 "ON CONFLICT(chat) DO UPDATE SET status=excluded.status, "
                 "detail=excluded.detail, updated=excluded.updated",
                 (chat, state, value, time.time()))
+            if ACTIVE_TASK_TTL > 0:
+                c.execute("DELETE FROM active_task WHERE updated < ?",
+                          (time.time() - ACTIVE_TASK_TTL,))
             c.commit()
         return "task saved"
     except Exception as e:
@@ -323,7 +335,7 @@ def set_active_task(chat, status="running", detail=""):
 
 
 def get_active_task(chat):
-    """Return the last saved task for this chat, or None."""
+    """Return the last saved task for this chat, or None when it is stale."""
     chat = _chat_key(chat)
     if not chat:
         return None
@@ -332,10 +344,15 @@ def get_active_task(chat):
             row = c.execute(
                 "SELECT status, detail, updated FROM active_task WHERE chat=?",
                 (chat,)).fetchone()
-        if not row:
-            return None
+            if not row:
+                return None
+            updated = float(row[2] or 0)
+            if ACTIVE_TASK_TTL > 0 and updated and time.time() - updated > ACTIVE_TASK_TTL:
+                c.execute("DELETE FROM active_task WHERE chat=?", (chat,))
+                c.commit()
+                return None
         return {"status": str(row[0] or ""), "detail": str(row[1] or ""),
-                "updated": float(row[2] or 0)}
+                "updated": updated}
     except Exception as e:
         _log(f"[memory] task read failed: {e}")
         return None

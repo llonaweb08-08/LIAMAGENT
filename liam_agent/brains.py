@@ -462,11 +462,23 @@ def call_model(messages, sender, brain=None, tools=None, budget=None, fallbacks=
     attempts = 0
     last_err = "no provider attempted"
 
-    for name in order:
-        for b, model, key in a._attempt_plan(name):
-            if attempts >= MAX_ATTEMPTS or time.monotonic() >= deadline - 1:
+    # Keep at least one attempt for every later provider in the chain. Without
+    # the reservation a brain with several keys/models can burn the whole
+    # MAX_ATTEMPTS budget (and its retries), so agnes/hcn are never reached and
+    # a single provider outage still looks like "all brains are down".
+    plans = [(name, a._attempt_plan(name)) for name in order]
+    plans = [(name, plan) for name, plan in plans if plan]
+
+    for index, (_name, plan) in enumerate(plans):
+        later = len(plans) - index - 1
+        allowance = max(1, MAX_ATTEMPTS - attempts - later)
+        used_here = 0
+        for b, model, key in plan:
+            if (attempts >= MAX_ATTEMPTS or used_here >= allowance
+                    or time.monotonic() >= deadline - 1):
                 break
             attempts += 1
+            used_here += 1
             use_tools = bool(tools)
             for retry in (0, 1):
                 remaining = deadline - time.monotonic()

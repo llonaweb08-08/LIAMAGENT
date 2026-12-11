@@ -1199,6 +1199,49 @@ test('a reply survives a socket that is briefly closed', async (t) => {
   });
 });
 
+test('message splitting, masking and owner stop commands', async (t) => {
+  await t.test('never splits a surrogate pair', () => {
+    const text = 'a'.repeat(9) + '😀' + 'b'.repeat(5);
+    const chunks = bridge.splitMessage(text, 10);
+    assert.ok(chunks.length >= 2);
+    assert.equal(chunks.join(''), text);
+    for (const chunk of chunks) {
+      assert.ok(!chunk.includes('\uFFFD'), 'no replacement character');
+      assert.ok(!/[\uD800-\uDBFF]$/.test(chunk), 'no dangling high surrogate');
+      assert.ok(!/^[\uDC00-\uDFFF]/.test(chunk), 'no leading low surrogate');
+    }
+  });
+
+  await t.test('masks a member phone number in a group permission prompt', () => {
+    const text = bridge.permissionPromptText({
+      id: 'p123abc', phone: '2347035634340', text: 'can you check this?',
+    });
+    assert.match(text, /p123abc/);
+    assert.ok(!text.includes('2347035634340'), 'the full number must not appear');
+    assert.match(text, /2347\*\*\*340/);
+  });
+
+  await t.test('recognises only exact owner stop commands', () => {
+    for (const value of ['stop', 'Stop', 'stop liam', 'stop now', 'please stop', 'stop it']) {
+      assert.equal(bridge.isOwnerStopCommand(value), true, value);
+    }
+    for (const value of ['stop by later', 'I stopped at the shop', 'do not stop', '']) {
+      assert.equal(bridge.isOwnerStopCommand(value), false, value);
+    }
+  });
+
+  await t.test('conversational replies consume the outbound budget', async () => {
+    const saved = bridge.outboundLog.splice(0, bridge.outboundLog.length);
+    try {
+      const before = bridge.outboundLog.length;
+      await bridge.waitForOutboundSlot();
+      assert.equal(bridge.outboundLog.length, before + 1);
+    } finally {
+      bridge.outboundLog.splice(0, bridge.outboundLog.length, ...saved);
+    }
+  });
+});
+
 // TS-8: the keep-alive test above only checked typeof and "does not throw".
 // Verify the real behaviour in a subprocess: with a public URL and the agent
 // guards off, startKeepAlive() must actually ping /health. The 10-minute default

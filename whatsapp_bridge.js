@@ -513,6 +513,15 @@ let agentProc = null;            // spawned python agent process
 let agentPending = null;         // { resolve, reject, timeout, id } for the one in-flight request
 let agentRequestId = 0;
 let agentQueue = Promise.resolve();
+let agentQueueDepth = 0;
+// Owner "stop" cancels turns that were queued behind the running one too, so a
+// flood of old requests cannot keep replying after the owner asked for silence.
+let stopGeneration = 0;
+// A burst of messages used to append to an unbounded promise chain: each job
+// held its message and media paths until every earlier turn finished, which on
+// a 512 MB instance grows without limit. Reject past the cap so the caller can
+// tell the person to wait instead of silently queueing forever.
+const AGENT_QUEUE_MAX = envInt("LIAM_AGENT_QUEUE_MAX", 8, 1, 50);
 
 // Safe diagnostics for /diag. Never store message text: only counts, timestamps,
 // a masked last-4 phone, and the last error. This is how we tell a routing
@@ -1146,7 +1155,14 @@ function scheduleAgentRestart() {
 function stopAgent() {
   const proc = agentProc;
   agentProc = null;
-  if (agentPending) { const p = agentPending; agentPending = null; try { clearTimeout(p.timeout); } catch (e) {} p.reject(new Error("agent stopped")); }
+  if (agentPending) {
+    const p = agentPending;
+    agentPending = null;
+    try { clearTimeout(p.timeout); } catch (e) {}
+    const stopped = new Error("agent stopped");
+    stopped.code = "stopped";
+    p.reject(stopped);
+  }
   if (!proc) return;
   proc.__liamStopping = true;
   if (agentRestartTimer) { try { clearTimeout(agentRestartTimer); } catch (e) {} agentRestartTimer = null; }
@@ -1536,7 +1552,18 @@ function stopAllTyping() {
 function askLiam(user, phone, isGroup, groupJid, mentioned, replyTo, opts = {}) {
   lastAgentRequestAt = Date.now();
   lastAgentError = "";
+  if (agentQueueDepth >= AGENT_QUEUE_MAX) {
+    const busy = new Error("Liam is still working through the last requests");
+    busy.code = "queue_full";
+    return Promise.reject(busy);
+  }
+  const generation = stopGeneration;
   const job = () => new Promise((resolve, reject) => {
+    if (generation < stopGeneration) {
+      const stopped = new Error("turn cancelled by the owner");
+      stopped.code = "stopped";
+      return reject(stopped);
+    }
     lastAgentStartedAt = Date.now();
     const proc = startAgent();
     if (!proc || proc.exitCode !== null || !proc.stdin || proc.stdin.destroyed) {
@@ -1570,8 +1597,11 @@ function askLiam(user, phone, isGroup, groupJid, mentioned, replyTo, opts = {}) 
     try { proc.stdin.write(payload + "\n"); }
     catch (e) { clearTimeout(timeout); agentPending = null; stopAgent(); reject(e); }
   });
+  agentQueueDepth += 1;
   const run = agentQueue.then(job, job);
-  agentQueue = run.catch(() => {});
+  agentQueue = run.catch(() => {}).then(() => {
+    agentQueueDepth = Math.max(0, agentQueueDepth - 1);
+  });
   return run;
 }
 
@@ -1729,13 +1759,21 @@ function humanWindow(ms) {
   return `${hours} hours`;
 }
 
+function maskPhone(value) {
+  const phone = bareId(value);
+  if (!/^\d{6,20}$/.test(phone)) return "that member";
+  if (phone.length <= 7) return phone.slice(0, 2) + "***";
+  return phone.slice(0, 4) + "***" + phone.slice(-3);
+}
+
 function permissionPromptText(p) {
   // Show a short excerpt of what was asked, so the owner approves the same
-  // request that was re-prompted instead of an opaque id.
+  // request that was re-prompted instead of an opaque id. The number is masked:
+  // this prompt is often posted in the group, where the whole room can see it.
   const excerpt = String(p.text || "").replace(/\s+/g, " ").trim().slice(0, 300);
   return [
     `Group permission needed (${humanWindow(PERMISSION_TTL_MS)}).`,
-    `${p.phone} wants Liam to reply in this group.`,
+    `${maskPhone(p.phone)} wants Liam to reply in this group.`,
     excerpt ? `They asked: ${excerpt}${String(p.text || "").length > 300 ? "…" : ""}` : "",
     `Request ${p.id}.`,
     `Reply: yes ${p.id} / no ${p.id}`,
@@ -1883,12 +1921,12 @@ async function handleApprovalCommand(text, phone, chat, isGroup) {
     pendingPerms.delete(permId);
     if (!allow) {
       setGroupPermission(p.jid, p.phone, false);
-      try { await wa.sendMessage(p.jid, `okay, I won't reply to ${p.phone} in this group.`); } catch (e) {}
+      try { await wa.sendMessage(p.jid, `okay, I won't reply to ${maskPhone(p.phone)} in this group.`); } catch (e) {}
       if (chat !== p.jid) { try { await wa.sendMessage(chat, `okay — denied ${p.id}.`); } catch (e) {} }
       return true;
     }
     setGroupPermission(p.jid, p.phone, true);
-    try { await wa.sendMessage(p.jid, `okay, I'll reply to ${p.phone} for the next ${humanWindow(PERMISSION_TTL_MS)}.`); } catch (e) {}
+    try { await wa.sendMessage(p.jid, `okay, I'll reply to ${maskPhone(p.phone)} for the next ${humanWindow(PERMISSION_TTL_MS)}.`); } catch (e) {}
     markReadAndTyping(p.jid, p.quoted);
     try {
       const reply = await askLiam(p.text, p.phone, true, p.jid, true, false,
@@ -1896,11 +1934,12 @@ async function handleApprovalCommand(text, phone, chat, isGroup) {
       const sent = await sendLong(p.jid, reply, p.quoted ? { quoted: p.quoted } : undefined);
       rememberLiamMessage(p.jid, messageId(sent));
     } catch (e) {
+      if (e && e.code === "stopped") { stopTyping(p.jid); return true; }
       console.log("warn: approved reply failed:", String(e));
       try { await sendLong(p.jid, SERVER_DOWN_TEXT, p.quoted ? { quoted: p.quoted } : undefined); } catch (e2) {}
     }
     stopTyping(p.jid);
-    if (chat !== p.jid) { try { await wa.sendMessage(chat, `okay — allowed ${p.phone} for ${humanWindow(PERMISSION_TTL_MS)}.`); } catch (e) {} }
+    if (chat !== p.jid) { try { await wa.sendMessage(chat, `okay — allowed ${maskPhone(p.phone)} for ${humanWindow(PERMISSION_TTL_MS)}.`); } catch (e) {} }
     return true;
   }
 
@@ -2286,15 +2325,43 @@ function splitMessage(text, limit = 4000) {
   if (value.length <= limit) return [value];
   const chunks = [];
   let rest = value;
+  // Never cut between a high and low surrogate: that turns an emoji into two
+  // replacement characters in the middle of a reply.
+  const safeCut = (at) => {
+    let cut = Math.max(0, Math.min(rest.length, at));
+    if (cut > 0 && cut < rest.length) {
+      const code = rest.charCodeAt(cut - 1);
+      if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+    }
+    return cut;
+  };
   while (rest.length > limit) {
     let cut = rest.lastIndexOf("\n", limit);
     if (cut < limit * 0.5) cut = rest.lastIndexOf(" ", limit);
     if (cut < limit * 0.5) cut = limit;
+    cut = safeCut(cut) || limit;
     chunks.push(rest.slice(0, cut));
     rest = rest.slice(cut).replace(/^\n/, "");
   }
   if (rest) chunks.push(rest);
   return chunks;
+}
+
+// Conversational replies share the same 20/minute budget as tool sends. A
+// burst of progress updates or several fast answers must trickle instead of
+// tripping WhatsApp's reach-out limit and logging the linked device out.
+async function waitForOutboundSlot() {
+  for (;;) {
+    const now = Date.now();
+    while (outboundLog.length && now - outboundLog[0] > OUTBOUND_WINDOW) outboundLog.shift();
+    if (outboundLog.length < OUTBOUND_MAX) {
+      outboundLog.push(now);
+      scheduleBridgeStateSave();
+      return;
+    }
+    const wait = Math.max(250, OUTBOUND_WINDOW - (now - outboundLog[0]) + 150);
+    await sleep(wait);
+  }
 }
 
 async function sendLong(to, text, options, onChunk, resumeFromChunks = 0) {
@@ -2305,6 +2372,7 @@ async function sendLong(to, text, options, onChunk, resumeFromChunks = 0) {
     const chunk = chunks[i];
     if (!chunk.trim()) continue;
     const sendOptions = start === 0 && i === 0 ? options : undefined;
+    if (!reachoutLockActive()) await waitForOutboundSlot();
     last = await wa.sendMessage(to, chunk, sendOptions);
     if (typeof onChunk === "function") onChunk(i + 1);
   }
@@ -2515,6 +2583,29 @@ function contentContext(content, type) {
   } catch (e) { return {}; }
 }
 
+// A short, exact list. "stop by later" or "I stopped at the shop" must still
+// be a normal message, not a command that kills a running task.
+const OWNER_STOP_COMMANDS = new Set([
+  "stop", "stop liam", "liam stop", "stop now", "please stop", "stop it",
+  "stop what you're doing", "stop what you are doing", "stop working",
+]);
+function isOwnerStopCommand(text) {
+  const value = String(text || "").trim().toLowerCase().replace(/[.!]+$/, "").trim();
+  return OWNER_STOP_COMMANDS.has(value);
+}
+
+async function stopFromOwner(chat) {
+  stopGeneration += 1;
+  try { writeFileAtomic(STOP_FILE, "1"); } catch (e) {}
+  const wasRunning = !!agentPending;
+  if (wasRunning) stopAgent();
+  try {
+    await sendLong(chat, wasRunning ? "Okay, I stopped." : "Nothing is running right now.");
+  } catch (e) {
+    console.log("warn: could not acknowledge the stop:", String(e && e.message ? e.message : e));
+  }
+}
+
 async function handleIncomingMessage(msg) {
   try {
     if (!msg || !msg.message || !msg.key) return;
@@ -2567,6 +2658,15 @@ async function handleIncomingMessage(msg) {
     const context = contentContext(content, type);
     const replyTo = context.stanzaId ? String(context.stanzaId) : null;
 
+    // An owner's stop must preempt a running turn immediately. Waiting for the
+    // queue would keep a one-hour shell/browser task alive while the owner
+    // watches Liam ignore them. Stop is handled before group mention gates so
+    // the owner can stop from anywhere.
+    if (OWNERS.includes(phone) && isOwnerStopCommand(text)) {
+      await stopFromOwner(from);
+      return;
+    }
+
     // Owner approval/denial works in a DM or in the group, before any gate.
     if (await handleApprovalCommand(text, phone, from, isGroup)) return;
 
@@ -2607,6 +2707,12 @@ async function handleIncomingMessage(msg) {
           { progress: { to: dmTarget, isGroup: false, quoted: null },
             media: attached.media });
       } catch (e) {
+        if (e && e.code === "stopped") { stopTyping(dmTarget); return; }
+        if (e && e.code === "queue_full") {
+          try { await sendLong(dmTarget, "I'm still working through the last few messages - give me a moment and resend that."); } catch (e2) {}
+          stopTyping(dmTarget);
+          return;
+        }
         console.log(`\n💀 agent failed for DM ${phone}: ${String(e)}`);
         try { await sendLong(dmTarget, SERVER_DOWN_TEXT); } catch (e2) {}
         stopTyping(dmTarget);
@@ -2679,6 +2785,12 @@ async function handleIncomingMessage(msg) {
         { progress: { to: from, isGroup: true, quoted: msg },
           media: attached.media });
     } catch (e) {
+      if (e && e.code === "stopped") { stopTyping(from); return; }
+      if (e && e.code === "queue_full") {
+        try { await sendLong(from, "I'm still working through the last few messages - give me a moment and resend that.", { quoted: msg }); } catch (e2) {}
+        stopTyping(from);
+        return;
+      }
       console.log(`\n💀 agent failed in group ${from}: ${String(e)}`);
       try { await sendLong(from, SERVER_DOWN_TEXT, { quoted: msg }); } catch (e2) {}
       stopTyping(from);
@@ -5029,4 +5141,5 @@ module.exports = {
   OWNER_TOKEN, sameOriginRequest, diagOwnerTarget, safeExternalUrl, isPrivateAddress,
   loadBridgeState, saveBridgeStateLocal, applyBridgeState, bridgeStateSnapshot,
   scheduleBridgeStateSave, heldReplies, deliverProgress,
+  splitMessage, maskPhone, permissionPromptText, isOwnerStopCommand, waitForOutboundSlot,
 };

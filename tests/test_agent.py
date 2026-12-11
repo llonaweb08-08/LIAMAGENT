@@ -1953,5 +1953,289 @@ class ScriptDiagnosticTests(unittest.TestCase):
         self.assertEqual(doctor._db_path(), Path(agent.DB))
 
 
+class EmailReadTests(unittest.TestCase):
+    """email_read does IMAP in-process; credentials must never go to the VM."""
+
+    def _message(self):
+        return (
+            "From: Alice <alice@example.com>\r\n"
+            "Subject: Hello there\r\n"
+            "Content-Type: text/plain; charset=utf-8\r\n"
+            "\r\n"
+            "Hi there,\r\nthis   is the body.\r\n"
+        ).encode("utf-8")
+
+    def test_reads_recent_mail_on_the_host_without_using_the_vm(self):
+        raw = self._message()
+        seen = {}
+
+        class FakeMail:
+            def __init__(self, host, port, timeout=None):
+                seen["connect"] = (host, port, timeout)
+
+            def login(self, user, password):
+                seen["login"] = (user, password)
+
+            def select(self, folder, readonly=False):
+                seen["select"] = (folder, readonly)
+                return "OK", [b"2"]
+
+            def search(self, charset, criteria):
+                return "OK", [b"1 2"]
+
+            def fetch(self, message_id, spec):
+                seen.setdefault("fetched", []).append(message_id)
+                return "OK", [(b"1 (RFC822 {123}", raw)]
+
+            def logout(self):
+                seen["logout"] = True
+
+        env = {
+            "LIAM_EMAIL_HOST": "imap.example.com",
+            "LIAM_EMAIL_USER": "me@example.com",
+            "LIAM_EMAIL_PASSWORD": "mail-secret",
+            "LIAM_EMAIL_PORT": "993",
+        }
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.object(agent_web.imaplib, "IMAP4_SSL", FakeMail), \
+                mock.patch.object(agent_web, "_box_script_exec",
+                                  side_effect=AssertionError("must not use the VM")):
+            out = agent.email_read(limit=1)
+
+        self.assertIn("Alice", out)
+        self.assertIn("Hello there", out)
+        self.assertIn("Hi there, this is the body.", out)
+        self.assertNotIn("mail-secret", out)
+        self.assertEqual(seen["connect"], ("imap.example.com", 993, 30))
+        self.assertEqual(seen["login"], ("me@example.com", "mail-secret"))
+        self.assertEqual(seen["select"], ("INBOX", True))
+        self.assertEqual(seen["fetched"], [b"2"], "only the newest mail is fetched")
+        self.assertTrue(seen["logout"])
+
+    def test_missing_settings_fail_cleanly_and_never_contact_the_vm(self):
+        with mock.patch.dict(os.environ, {
+            "LIAM_EMAIL_HOST": "", "LIAM_EMAIL_USER": "", "LIAM_EMAIL_PASSWORD": "",
+        }), mock.patch.object(agent_web, "_box_script_exec",
+                              side_effect=AssertionError("must not use the VM")):
+            out = agent.email_read()
+        self.assertIn("not set up", out)
+
+
+class MemoryPurgeTests(unittest.TestCase):
+    """Wiping memory must also remove history and any saved task."""
+
+    USER_A = "2347000000101"
+    USER_B = "2347000000102"
+
+    def setUp(self):
+        agent._init_db()
+        self._purge(self.USER_A, self.USER_B)
+
+    def tearDown(self):
+        self._purge(self.USER_A, self.USER_B)
+
+    def _purge(self, *users):
+        with agent._connect() as c:
+            for user in users:
+                c.execute("DELETE FROM mem WHERE user=?", (user,))
+                c.execute("DELETE FROM chat_history WHERE chat=?", (user,))
+                c.execute("DELETE FROM active_task WHERE chat=?", (user,))
+            c.commit()
+
+    def _seed(self, user, updated=None):
+        with agent._connect() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO mem(user,fact,created,source,scope) "
+                "VALUES(?,?,?,?,?)", (user, "likes tea", time.time(), user, "personal"))
+            c.execute(
+                "INSERT OR REPLACE INTO chat_history(chat,messages,updated) "
+                "VALUES(?,?,?)", (user, json.dumps([{"role": "user", "content": "hi"}]),
+                                  time.time()))
+            c.execute(
+                "INSERT OR REPLACE INTO active_task(chat,status,detail,updated) "
+                "VALUES(?,?,?,?)", (user, "running", "checking mail",
+                                    time.time() if updated is None else updated))
+            c.commit()
+
+    def test_owner_wipe_all_clears_facts_history_and_active_task(self):
+        self._seed(self.USER_A)
+        self._seed(self.USER_B)
+        out = agent.clear_memory(user="ALL", sender=OWNER)
+        self.assertIn("wiped", out)
+        with agent._connect() as c:
+            for table, column in (("mem", "user"), ("chat_history", "chat"),
+                                  ("active_task", "chat")):
+                row = c.execute(
+                    f"SELECT COUNT(*) FROM {table} WHERE {column} IN (?,?)",
+                    (self.USER_A, self.USER_B)).fetchone()
+                self.assertEqual(row[0], 0, table)
+
+    def test_member_wipe_all_only_clears_their_own_memory(self):
+        self._seed(self.USER_A)
+        self._seed(self.USER_B)
+        out = agent.clear_memory(user="ALL", sender=self.USER_A)
+        self.assertIn("your memory", out)
+        with agent._connect() as c:
+            mine = c.execute(
+                "SELECT COUNT(*) FROM mem WHERE user=?", (self.USER_A,)).fetchone()[0]
+            theirs = c.execute(
+                "SELECT COUNT(*) FROM mem WHERE user=?", (self.USER_B,)).fetchone()[0]
+            task = c.execute(
+                "SELECT COUNT(*) FROM active_task WHERE chat=?",
+                (self.USER_A,)).fetchone()[0]
+        self.assertEqual(mine, 0)
+        self.assertEqual(task, 0)
+        self.assertEqual(theirs, 1)
+
+    def test_active_task_expires_after_the_ttl(self):
+        stale = time.time() - agent.memory.ACTIVE_TASK_TTL - 60
+        self._seed(self.USER_A, updated=stale)
+        self.assertIsNone(agent.get_active_task(self.USER_A))
+        with agent._connect() as c:
+            left = c.execute(
+                "SELECT COUNT(*) FROM active_task WHERE chat=?",
+                (self.USER_A,)).fetchone()[0]
+        self.assertEqual(left, 0, "a stale task is removed when it is read")
+
+    def test_fresh_active_task_is_returned(self):
+        self.assertIn("saved", agent.set_active_task(self.USER_A, "running", "browse"))
+        task = agent.get_active_task(self.USER_A)
+        self.assertIsNotNone(task)
+        self.assertEqual(task["detail"], "browse")
+
+
+class PeopleRetryTests(unittest.TestCase):
+    """A transient boot failure must not lock the owner out for the process."""
+
+    def test_load_retries_after_a_missing_config(self):
+        people = agent.people
+        saved = (list(people.OWNERS), dict(people.ADMS),
+                 people._PEOPLE_LOADED, people._PEOPLE_RETRY_AT)
+        calls = {"n": 0}
+
+        def flaky():
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise RuntimeError("config not restored yet")
+            return ["2347000000201"], {}
+
+        try:
+            people.OWNERS[:] = []
+            people.ADMS.clear()
+            people._PEOPLE_LOADED = False
+            people._PEOPLE_RETRY_AT = 0.0
+            with mock.patch.object(people, "_load_people", side_effect=flaky):
+                people._ensure_people()
+                self.assertFalse(people._PEOPLE_LOADED)
+                self.assertEqual(people.OWNERS, [])
+                self.assertGreater(people._PEOPLE_RETRY_AT, 0.0)
+                people._PEOPLE_RETRY_AT = 0.0  # skip the retry throttle
+                people._ensure_people()
+            self.assertTrue(people._PEOPLE_LOADED)
+            self.assertEqual(people.OWNERS, ["2347000000201"])
+            self.assertEqual(calls["n"], 2)
+        finally:
+            people.OWNERS[:] = saved[0]
+            people.ADMS.clear()
+            people.ADMS.update(saved[1])
+            people._PEOPLE_LOADED = saved[2]
+            people._PEOPLE_RETRY_AT = saved[3]
+
+
+class ProviderReservationTests(unittest.TestCase):
+    """A multi-key first brain must not starve hcn and agnes of attempts."""
+
+    def setUp(self):
+        agent._EXHAUSTED.clear()
+        agent.set_brain("moonmath")
+
+    def tearDown(self):
+        agent.set_brain("moonmath")
+        agent._EXHAUSTED.clear()
+
+    def test_each_later_brain_gets_one_attempt(self):
+        def plan(name):
+            if name == "moonmath":
+                return [("moonmath", "moon-model", "k%d" % i) for i in range(10)]
+            if name == "hcn":
+                return [("hcn", "hcn-model", "hk")]
+            return [("agnes", "agnes-model", "ak")]
+
+        seen = []
+
+        def post(base, model, key, messages, tools, timeout):
+            seen.append(model)
+            raise TimeoutError("provider down")
+
+        with mock.patch.object(agent.brains, "_is_offline", return_value=False), \
+                mock.patch.object(agent, "_attempt_plan", side_effect=plan), \
+                mock.patch.object(agent, "_http_post", side_effect=post):
+            out = agent.call_model([{"role": "user", "content": "hi"}], OWNER)
+
+        self.assertEqual(out["_brain"], "none")
+        self.assertEqual(out["content"], agent.FALLBACK_TEXT)
+        self.assertEqual(seen.count("hcn-model"), 1)
+        self.assertEqual(seen.count("agnes-model"), 1)
+        self.assertEqual(len(seen), agent.MAX_ATTEMPTS)
+        self.assertEqual(seen.count("moon-model"), agent.MAX_ATTEMPTS - 2,
+                         "the first brain keeps the budget minus one slot per later brain")
+
+
+class ToolHeuristicTests(unittest.TestCase):
+    """The reply guard must use words, not substrings, and catch cut-off text."""
+
+    def test_failure_detection_ignores_common_words(self):
+        from liam_agent.loop import _claims_success, _tool_failed
+        for text in ("consent recorded", "the terror of a blank page",
+                     "sent 3 files", "done"):
+            with self.subTest(text=text):
+                self.assertFalse(_tool_failed(text))
+        for text in ("email read failed: timeout", "not set up",
+                     "unknown tool: nope", "no owners configured",
+                     "read failed: empty path"):
+            with self.subTest(text=text):
+                self.assertTrue(_tool_failed(text))
+        self.assertTrue(_claims_success("sent it"))
+        self.assertFalse(_claims_success("consent"))
+
+    def test_clipped_detection_catches_dangling_punctuation_and_fences(self):
+        from liam_agent.loop import _looks_clipped
+        for bad in ("I'm on it,", "Here is the list:", "The answer is -",
+                    "```python\nprint(1)"):
+            with self.subTest(bad=bad):
+                self.assertTrue(_looks_clipped(bad))
+        for good in ("I'm on it.", "Here is the list:\n- one\n- two",
+                     "```python\nprint(1)\n```"):
+            with self.subTest(good=good):
+                self.assertFalse(_looks_clipped(good))
+
+
+class ShellGuardTests(unittest.TestCase):
+    def test_shell_output_is_capped_before_it_reaches_the_bridge(self):
+        too_much = "x" * (agent_web.SHELL_OUTPUT_MAX + 500)
+        with mock.patch.object(agent_web, "_box_exec", return_value=too_much):
+            out = agent.shell_exec("journalctl -xe")
+        self.assertTrue(out.endswith("[output truncated]"))
+        self.assertLess(len(out), len(too_much))
+
+    def test_staged_script_is_deleted_in_the_same_exec(self):
+        staged = "/data/home/liam_browser/liam_tool_test.py"
+        commands = []
+
+        def fake_exec(command, timeout=None, cwd="", sender="", chat="", group=False):
+            commands.append(command)
+            return "exit=0\nhello"
+
+        with mock.patch.object(agent.integrations, "_vps_stage",
+                               return_value=staged), \
+                mock.patch.object(agent.wa, "vps_exec", side_effect=fake_exec):
+            out = agent_web._box_script_exec("print('hi')", timeout=30)
+
+        self.assertEqual(out, "hello")
+        self.assertEqual(len(commands), 1, "one exec: run and clean up together")
+        self.assertIn(staged, commands[0])
+        self.assertIn("rm -f", commands[0])
+
+
 if __name__ == "__main__":
     unittest.main()

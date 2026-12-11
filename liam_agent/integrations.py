@@ -145,6 +145,19 @@ def switch_voice(voice, sender=None):
     return "okay, I'll use " + agent_mod().liam_voice.describe()
 
 
+def _vps_browser_vm_only():
+    """True when browser work must stay on the VM instead of this host.
+
+    The Render container has 512 MB and also owns the WhatsApp socket. Once a
+    VM is configured, quietly launching Chromium locally on failure can OOM the
+    socket and log the number out - a failed remote browser is better than that.
+    A local fallback is still allowed when no VM is configured or the owner
+    explicitly sets LIAM_VPS_BROWSER=0.
+    """
+    return (os.environ.get("LIAM_VPS_BROWSER", "1") != "0"
+            and bool(os.environ.get("INSTABOX_API_KEY")))
+
+
 def screenshot(to, url, sender=None):
     a = agent_mod()
     safe = _safe_url(url)
@@ -158,7 +171,12 @@ def screenshot(to, url, sender=None):
             return result
         except Exception as e:
             note(False)
-            _log(f"warn: remote screenshot failed, using the local browser: {type(e).__name__}")
+            _log(f"warn: remote screenshot failed: {type(e).__name__}")
+            if _vps_browser_vm_only():
+                return ("screenshot failed: the VM browser is unavailable right now; "
+                        "I did not start a browser on the message host")
+    elif _vps_browser_vm_only():
+        return "screenshot failed: the VM browser is cooling down after a recent failure"
     path = _unique_file(".png")
     try:
         # Re-validate immediately before fetching to shrink the DNS-rebinding window.
@@ -411,13 +429,13 @@ def _vps_script_exec(name, text, run_command, timeout):
     while delimiter in script:
         delimiter = "LIAM_PY_" + os.urandom(8).hex().upper()
     command = (
-        "mkdir -p %s && cat > %s <<'%s'\n%s\n%s\n%s"
+        "mkdir -p %s && cat > %s <<'%s'\n%s\n%s\n%s; rc=$?; rm -f %s; exit $rc"
         % (shlex.quote(VPS_BROWSER_DIR), shlex.quote(path), delimiter,
-           script, delimiter, run_command)
+           script, delimiter, run_command, shlex.quote(path))
     )
     if len(command) > 7800:
         _vps_stage(name, script)
-        command = run_command
+        command = "%s; rc=$?; rm -f %s; exit $rc" % (run_command, shlex.quote(path))
     output = agent_mod().vps_exec(command, timeout=timeout, sender=OWNERS[0])
     if not _vps_ok(output):
         raise RuntimeError("remote script failed")
@@ -451,7 +469,16 @@ def _remote_screenshot(to, url, sender):
     _vps_script_exec(
         name, _SCREENSHOT_SCRIPT, command,
         _clamp_timeout(_env_int("LIAM_SCREENSHOT_TIMEOUT", 900, 20, 1800)))
-    data = agent_mod().wa.vps_download(remote_png, sender=OWNERS[0])
+    try:
+        data = agent_mod().wa.vps_download(remote_png, sender=OWNERS[0])
+    finally:
+        # The PNG is only needed for the download; leaving one per screenshot
+        # eventually fills the VM's small disk.
+        try:
+            agent_mod().wa.vps_exec(
+                "rm -f " + shlex.quote(remote_png), timeout=30, sender=OWNERS[0])
+        except Exception:
+            pass
     if not data:
         raise RuntimeError("remote screenshot was empty")
     path = _unique_file(".png")
@@ -481,6 +508,8 @@ def browser_task(script, sender=None, chat="", group=False):
         result = remote(script)
         note(True)
         return result
+    if _vps_browser_vm_only():
+        return "browser task failed: the VM browser is cooling down after a recent failure"
     path = _unique_file(".py")
     try:
         with open(path, "w", encoding="utf-8") as f:

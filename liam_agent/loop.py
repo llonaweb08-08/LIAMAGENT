@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import random
+import re
 import time
 
 from . import state
@@ -87,29 +88,31 @@ def _validate_tool_args(name, args, schema_map):
     return None
 
 
+_FAILURE_RE = re.compile(
+    r"\b(?:tool error|error|failed|failure|cannot|can't|unable|denied|blocked|"
+    r"unsupported|unavailable|not configured|not allowed|unknown tool|"
+    r"not set up|nothing to|empty path|empty command|is too long|"
+    r"no owners configured)\b", re.I)
+_SUCCESS_RE = re.compile(
+    r"\b(?:sent|landed|went through|done|success|successful|successfully|"
+    r"complete|completed|there it is|in the chat)\b", re.I)
+
+
 def _tool_failed(result):
     """Cheap signal that a tool did not do what the model intended.
 
-    Tool results are plain strings, so this looks for the prefixes the tool
-    layer uses on real errors. The goal is to stop the model from saying
-    "sent" after a failure, not to parse every possible success message.
+    Tool results are plain strings, so this looks for the words the tool layer
+    uses on real errors. Word boundaries matter: a substring check treated
+    "consent" as the success word "sent" and "terror" as "error".
     """
-    value = str(result or "").strip().lower()
-    markers = (
-        "tool error:", "error:", "failed", "can't", "cannot", "not configured",
-        "unsupported", "denied", "blocked", "unknown tool", "isn't available",
-        "didn't go", "did not go",
-    )
-    return any(value.startswith(m) or m in value[:100] for m in markers)
+    value = str(result or "").strip()
+    if not value:
+        return False
+    return bool(_FAILURE_RE.search(value[:400]))
 
 
 def _claims_success(text):
-    value = str(text or "").lower()
-    markers = (
-        "sent", "landed", "went through", "done", "success", "successful",
-        "complete", "there it is", "it's in the chat", "its in the chat",
-    )
-    return any(m in value for m in markers)
+    return bool(_SUCCESS_RE.search(str(text or "")))
 
 
 def _looks_clipped(text):
@@ -122,6 +125,16 @@ def _looks_clipped(text):
     if not value:
         return False
     if len(value) <= 2:
+        return True
+    # A dangling connector, comma or colon is a sentence that stopped before
+    # the thought did - even when it is long enough to pass the length check.
+    if value[-1] in ",:;-–—":
+        return True
+    if re.search(r"\b(?:and|but|or|with|to|of|the|a|an|is|are|was|were|"
+                 r"i'm|i|you|we|they|it)$", value, re.I):
+        return True
+    # An odd number of code fences means the code block was never closed.
+    if value.count("```") % 2:
         return True
     # A few words with no ending punctuation is a fragment, not a full reply.
     if len(value) <= 16 and not any(ch in value for ch in ".!?…"):

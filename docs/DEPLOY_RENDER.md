@@ -235,13 +235,15 @@ injected `PORT` (or 5678 locally); Render uses the `healthCheckPath` in
 ## 9. Free-tier limits
 
 - **Instance hours:** 750 per month. One always-awake service uses about 720.
-- **RAM:** 512 MB. The Baileys bridge is small, but a Playwright screenshot or
-  browser task creates its own Chromium and can exceed the limit; run browser
-  tasks one at a time and avoid full-page screenshots. `LIAM_MEM_LIMIT_MB=320`
-  recycles only the WhatsApp socket before the limit; it cannot prevent an OOM
-  kill caused by a local Chromium spike, so `LIAM_VPS_BROWSER=1` is set in the
-  blueprint.
+- **RAM:** 512 MB. The Baileys bridge is small. Browser tasks and screenshots
+  run on the InstaBox VM (`LIAM_VPS_BROWSER=1` in the blueprint), so a failed VM
+  does not start Chromium on this container; it cools down for 10 minutes and
+  reports the failure. `LIAM_MEM_LIMIT_MB=320` recycles only the WhatsApp socket
+  before the limit.
 - **CPU:** 0.1. Model calls are network-bound, but heavy scraping will be slow.
-- **Disk:** ephemeral. Supabase restore is mandatory for continuity.
+- **Disk:** ephemeral. Supabase restore is mandatory for continuity. Restore
+  keeps whichever copy is newer (local or cloud) and retains the three most
+  recent database rollbacks.
 - **Spin-down:** 15 minutes without traffic. UptimeRobot keeps it warm.
-- **SMTP:** blocked. `email_read` (IMAP 993) works; sending mail does not.
+- **SMTP:** blocked. `email_read` (IMAP 993, direct from this host) works;
+  sending mail does not.

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 
 from ._compat import agent_mod
 from .runtime import BASE_DIR, _log
@@ -27,6 +28,7 @@ CONFIG_PATH = os.path.join(BASE_DIR, "liam_config.json")
 OWNERS: list = []
 ADMS: dict = {}
 _PEOPLE_LOADED = False
+_PEOPLE_RETRY_AT = 0.0
 
 _PHONE_TOKEN_RE = re.compile(r"\+?\d(?:[\d\s().-]{5,}\d)?")
 
@@ -78,19 +80,31 @@ def _load_people():
 
 
 def _ensure_people():
-    """Load people once; a broken config falls back to safe empty collections."""
-    global _PEOPLE_LOADED
+    """Load people once, retrying until the config actually loads.
+
+    Boot order matters: the database/session may be restored a moment after the
+    modules import, and the old code set the loaded flag *before* reading the
+    config. One early failure (missing or half-restored file) then left OWNERS
+    empty for the life of the process, which silently locked the owner out.
+    """
+    global _PEOPLE_LOADED, _PEOPLE_RETRY_AT
     if _PEOPLE_LOADED:
         return
-    _PEOPLE_LOADED = True
+    now = time.monotonic()
+    if now < _PEOPLE_RETRY_AT:
+        return
     try:
         owners, admins = _load_people()
     except Exception as exc:
-        _log(f"[people] config load failed ({type(exc).__name__}); using no owners/admins")
+        # A missing/half-written config is often transient during boot, so retry
+        # with a short throttle instead of hammering the disk on every message.
+        _PEOPLE_RETRY_AT = now + 5.0
+        _log(f"[people] config load failed ({type(exc).__name__}); will retry")
         return
     OWNERS[:] = owners
     ADMS.clear()
     ADMS.update(admins)
+    _PEOPLE_LOADED = True
 
 
 _ensure_people()

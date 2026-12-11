@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import email
 import html
 import http.client
+import imaplib
 import ipaddress
 import json
 import os
@@ -13,7 +15,9 @@ import urllib.request
 
 import liam_keys
 
-from .runtime import BASE_DIR, FILE_READ_MAX, _atomic_write_text, _env_int
+from .runtime import (
+    BASE_DIR, FILE_READ_MAX, SHELL_OUTPUT_MAX, _atomic_write_text, _env_int,
+)
 from .state import _clamp_timeout
 
 _BLOCKED_HOST_SUFFIXES = (".local", ".internal", ".localhost", ".home", ".lan")
@@ -373,13 +377,17 @@ def _box_script_exec(script, timeout=120, sender=None) -> str:
     from ._compat import agent_mod
     agent = agent_mod()
     path = _integrations._vps_stage("liam_tool_%s.py" % os.urandom(6).hex(), str(script or ""))
+    seconds = _clamp_timeout(timeout)
+    # Remove the staged script in the same exec: a follow-up call would wake the
+    # VM again and every file_read/email left another copy behind on its disk.
+    quoted_path = shlex.quote(path)
     out = agent.wa.vps_exec(
-        "cd %s && PYTHONPATH=%s python3 %s" % (
+        "cd %s && PYTHONPATH=%s python3 %s; rc=$?; rm -f %s; exit $rc" % (
             shlex.quote(_integrations.VPS_BROWSER_DIR),
             shlex.quote(_integrations.VPS_PYLIB_DIR),
-            shlex.quote(path)),
-        timeout=_integrations._clamp_timeout(_integrations._env_int("LIAM_BROWSER_TIMEOUT", 1800, 10, 3600)),
-        cwd="", sender=sender or agent.OWNERS[0], chat=agent.OWNERS[0], group=False)
+            quoted_path, quoted_path),
+        timeout=seconds, cwd="", sender=sender or agent.OWNERS[0],
+        chat=agent.OWNERS[0], group=False)
     out_text = str(out or "")
     if not _integrations._vps_ok(out_text):
         raise RuntimeError("remote tool failed")
@@ -437,79 +445,92 @@ def shell_exec(command, timeout=None):
     if len(text) > 8000:
         return "command is too long"
     try:
-        return _box_exec(text, timeout if timeout is not None else 3600)
+        out = _box_exec(text, timeout if timeout is not None else 3600)
     except Exception as e:
         return f"exec failed: {type(e).__name__}"
+    # A chatty command (find /, journalctl, a build log) must not push the whole
+    # turn over the model's context or the bridge frame budget.
+    if len(out) > SHELL_OUTPUT_MAX:
+        return out[:SHELL_OUTPUT_MAX].rstrip() + "\n… [output truncated]"
+    return out
+
+
+def _imap_body(message):
+    """Plain-text body of one email, without attachments."""
+    if message.is_multipart():
+        for part in message.walk():
+            if part.get_content_type() != "text/plain":
+                continue
+            if "attachment" in str(part.get("Content-Disposition") or "").lower():
+                continue
+            payload = part.get_payload(decode=True) or b""
+            return payload.decode(part.get_content_charset() or "utf-8", "replace")
+        return ""
+    payload = message.get_payload(decode=True) or b""
+    return payload.decode(message.get_content_charset() or "utf-8", "replace")
 
 
 def email_read(folder="INBOX", limit=5):
-    """Read recent mail through a script that runs on the InstaBox VM.
+    """Read recent mail directly from the agent host over IMAP.
 
-    The mailbox credentials come from the environment the script runs with, so
-    the IMAP session itself now happens on the box instead of the host that
-    holds the WhatsApp socket.
+    The credentials live in the agent's environment (LIAM_EMAIL_*). Running the
+    IMAP session here rather than on the InstaBox VM keeps them together and
+    avoids shipping a generated script to another machine for a read-only task.
     """
+    host = str(os.environ.get("LIAM_EMAIL_HOST") or "").strip()
+    user = str(os.environ.get("LIAM_EMAIL_USER") or "").strip()
+    password = str(os.environ.get("LIAM_EMAIL_PASSWORD") or "")
+    if not host or not user or not password:
+        return "email is not set up - the LIAM_EMAIL_* settings are missing"
     folder_value = str(folder or os.environ.get("LIAM_EMAIL_FOLDER") or "INBOX").strip() or "INBOX"
-    limit_value = max(1, min(20, int(limit or 5)))
-    script_lines = [
-        "import os, imaplib, email, sys",
-        "host = os.environ.get('LIAM_EMAIL_HOST') or ''",
-        "user = os.environ.get('LIAM_EMAIL_USER') or ''",
-        "pw = os.environ.get('LIAM_EMAIL_PASSWORD') or ''",
-        "folder = " + repr(folder_value) + "",
-        "limit = " + repr(limit_value) + "",
-        "if not host or not user or not pw:",
-        "    raise SystemExit(4)",
-        "mail = None",
-        "out = []",
-        "try:",
-        "    mail = imaplib.IMAP4_SSL(host, int(os.environ.get('LIAM_EMAIL_PORT') or 993), timeout=30)",
-        "    mail.login(user, pw)",
-        "    status, _ = mail.select(folder, readonly=True)",
-        "    if status != 'OK':",
-        "        raise SystemExit(5)",
-        "    status, data = mail.search(None, 'ALL')",
-        "    if status != 'OK' or not data:",
-        "        raise SystemExit(6)",
-        "    ids = (data[0] or b'').split()[-limit:]",
-        "    for message_id in ids:",
-        "        status, message_data = mail.fetch(message_id, '(RFC822)')",
-        "        if status != 'OK' or not message_data:",
-        "            continue",
-        "        raw = next((part[1] for part in message_data if isinstance(part, tuple) and len(part) > 1), b'')",
-        "        message = email.message_from_bytes(raw)",
-        "        body = ''",
-        "        if message.is_multipart():",
-        "            for part in message.walk():",
-        "                if part.get_content_type() != 'text/plain':",
-        "                    continue",
-        "                if 'attachment' in str(part.get('Content-Disposition') or '').lower():",
-        "                    continue",
-        "                payload = part.get_payload(decode=True) or b''",
-        "                body = payload.decode(part.get_content_charset() or 'utf-8', 'replace')",
-        "                break",
-        "        else:",
-        "            payload = message.get_payload(decode=True) or b''",
-        "            body = payload.decode(message.get_content_charset() or 'utf-8', 'replace')",
-        "        sender = str(message.get('From') or '')",
-        "        subject = str(message.get('Subject') or '')",
-        "        entry = sender + ' | Subject: ' + subject + ' | ' + str(body)[:500])",
-        "        out.append(entry)",
-        "finally:",
-        "    if mail is not None:",
-        "        try:",
-        "            mail.logout()",
-        "        except Exception:",
-        "            pass",
-        "if not out:",
-        "    raise SystemExit(7)",
-        "sys.stdout.write(chr(10).join(out))",
-    ]
-    email_script = "\n".join(script_lines)
     try:
-        return _box_script_exec(email_script, timeout=60)
+        port = int(os.environ.get("LIAM_EMAIL_PORT") or 993)
+    except (TypeError, ValueError):
+        port = 993
+    try:
+        limit_value = max(1, min(20, int(limit or 5)))
+    except (TypeError, ValueError):
+        limit_value = 5
+
+    mail = None
+    try:
+        mail = imaplib.IMAP4_SSL(host, port, timeout=30)
+        mail.login(user, password)
+        status, _ = mail.select(folder_value, readonly=True)
+        if status != "OK":
+            return f"email read failed: folder '{folder_value}' is not available"
+        status, data = mail.search(None, "ALL")
+        if status != "OK" or not data:
+            return "email read failed: the mailbox search did not return"
+        ids = (data[0] or b"").split()[-limit_value:]
+        entries = []
+        for message_id in ids:
+            status, message_data = mail.fetch(message_id, "(RFC822)")
+            if status != "OK" or not message_data:
+                continue
+            raw = next((part[1] for part in message_data
+                        if isinstance(part, tuple) and len(part) > 1), b"")
+            try:
+                message = email.message_from_bytes(raw)
+            except Exception:
+                continue
+            sender = str(message.get("From") or "(unknown sender)")
+            subject = str(message.get("Subject") or "(no subject)")
+            body = re.sub(r"\s+", " ", _imap_body(message)).strip()
+            entries.append(f"{sender} | Subject: {subject} | {body[:500]}")
+        if not entries:
+            return f"no mail in {folder_value}"
+        return "\n".join(entries)[:8000]
+    except imaplib.IMAP4.error:
+        return "email read failed: the mail server rejected the login or folder"
     except Exception as e:
         return f"email read failed: {type(e).__name__}"
+    finally:
+        if mail is not None:
+            try:
+                mail.logout()
+            except Exception:
+                pass
 
 
 def create_tool(name, code):

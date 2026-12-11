@@ -179,9 +179,11 @@ profile cannot be imported; pair on Render instead (see the runbook).
   `/qr` and `/pair` pages. Tool actions additionally require a loopback peer, a
   loopback `Host` header, no browser `Origin`, `application/json`, and the
   32-byte bearer token.
-- Bodies are capped at 64 KB; outbound media at 25 MB. Outbound sends are
-  rate-limited to 20 per minute and restricted to owners/admins (plus
-  `LIAM_DM_ALLOWLIST`).
+- Bodies are capped at 64 KB; outbound media at 25 MB. Outbound sends
+  (including conversational replies, progress updates and held replies) share a
+  budget of 20 per minute and are restricted to owners/admins (plus
+  `LIAM_DM_ALLOWLIST`). A burst waits for the next slot instead of failing a
+  reply outright.
 - Media must resolve inside `outbox/`; path traversal and symlink escapes are
   rejected.
 - Screenshots accept public `http(s)` URLs only and re-check every redirect and
@@ -190,10 +192,12 @@ profile cannot be imported; pair on Render instead (see the runbook).
 - Errors returned over the endpoint are generic; secrets and stack traces stay
   in the console.
 - The WhatsApp bridge is pure JavaScript (Baileys); it does not launch a
-  browser. Playwright Chromium, when installed for screenshots and browser
-  tasks, runs as an unprivileged user with `--no-sandbox` inside the container.
-  The container itself is the isolation boundary; do not expose the tool
-  endpoint or the runtime data directory directly.
+  browser. Once `INSTABOX_API_KEY` is configured, Playwright Chromium runs on the
+  InstaBox VM only. A remote failure cools the VM route down for 10 minutes
+  instead of starting Chromium on the Render host; local Chromium is used only
+  when no VM is configured or `LIAM_VPS_BROWSER=0`. The container itself is the
+  isolation boundary; do not expose the tool endpoint or the runtime data
+  directory directly.
 
 ### Members, owners, and approvals
 
@@ -213,13 +217,20 @@ profile cannot be imported; pair on Render instead (see the runbook).
   approval** that shows the exact tool and arguments. The owner must reply with
   the request id (`yes t123abc`); a bare `yes`/`ok` never approves a shell
   command.
-- `shell_exec` (owner-only) runs inside the Render container. It is not
-  persistent and is not the pentest machine; use `vps_exec`/InstaBox for that.
+- `shell_exec`, `file_read` and `file_write` (owner-only) run on the same
+  InstaBox VM as `vps_exec`, through that API. They do not run on the Render
+  host, so they cannot read its secrets or compete with the WhatsApp socket.
+- `email_read` (owner-only) opens IMAP directly from the Render host with the
+  `LIAM_EMAIL_*` settings; mail credentials are never sent to the VM.
 - While a long task runs (browser work, a shell command, a slow search) Liam
   posts short progress updates to the chat where the task was given - quoted in
   a group, plain in a DM - so the person hears progress without sending another
   message. If the model does not report a milestone itself, a heartbeat fires
   before a slow tool (throttled by `LIAM_PROGRESS_GAP`, default 20s).
+- An owner can type `stop` (or `stop liam`) in any chat. The bridge cancels the
+  running turn and the turns queued behind it immediately; it does not wait for
+  a one-hour shell or browser task to finish. The agent queue is capped so a
+  flood of messages cannot grow memory without limit.
 - Tool timeouts are effectively unlimited: the browser, screenshot, shell and
   InstaBox caps default to minutes-to-an-hour and the agent's own turn budget
   (`LIAM_TURN_BUDGET`) is 55 minutes. The **one** outer safety net is the
@@ -264,20 +275,20 @@ steps, are in [docs/DEPLOY_RENDER.md](docs/DEPLOY_RENDER.md).
 - Render free has 0.1 CPU, 512 MB RAM, an ephemeral disk, and spins down after
   15 minutes without HTTP traffic. UptimeRobot prevents most spin-downs, but a
   restart can still happen at any time; Supabase is what makes that survivable.
-- A Playwright screenshot or browser task can still exceed 512 MB because the
-  Python agent creates its own Chromium. Keep browser work sequential and avoid
-  large screenshots; the WhatsApp bridge itself uses only a few tens of MB.
-  `LIAM_MEM_LIMIT_MB=320` on Render only recycles the WhatsApp socket early - it
-  cannot undo a local Chromium spike (hence `LIAM_VPS_BROWSER=1` in the
-  blueprint).
+- Browser work runs on the InstaBox VM (`LIAM_VPS_BROWSER=1` in the blueprint),
+  not on the Render container. If the VM is unreachable, Liam reports the failure
+  and the route cools down for 10 minutes; it does not start Chromium locally and
+  starve the WhatsApp socket. `LIAM_MEM_LIMIT_MB=320` recycles only the WhatsApp
+  socket before the 512 MB limit.
 - Group permissions, pending approvals, and held replies now survive a restart
   (they ride to Supabase as `bridge_state.json`). A held reply that is released
   after a restart is delivered as a normal message rather than a quoted reply,
   because the original quoted message cannot be rebuilt from a saved file.
   `dm_open` lives on the ephemeral disk unless `LIAM_DM_OPEN` is set.
-- `@whiskeysockets/baileys` is pinned to the `7.0.0-rc14` release candidate.
-  Re-check `npm audit` and the socket behaviour when a 7.x stable release ships;
-  do not force a downgrade that breaks the pin.
+- `@whiskeysockets/baileys` is pinned to `7.0.2`, with `ws` pinned to `8.23.0`
+  because older `ws` releases have an unbounded-pong memory-exhaustion advisory.
+  `npm audit --omit=dev` must stay clean; re-check the socket behaviour whenever
+  the pin moves.
 - WhatsApp automation is outside WhatsApp's Terms of Service. Aggressive
   outbound messaging increases the risk of an account ban; the rate limit and
   allowlist reduce, but do not remove, that risk.

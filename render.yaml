@@ -118,22 +118,21 @@ services:
         value: "10800000"
       - key: LIAM_TOOL_APPROVAL_MS
         value: "600000"
-      - key: LIAM_INIT_TIMEOUT_MS
-        value: "300000"
 
       # --- Staying linked ----------------------------------------------------
       # WhatsApp drops the socket (428) when this container cannot answer its
       # keep-alives - which is what a memory spike or a stalled event loop looks
       # like from WhatsApp's side. Recycle just the WhatsApp socket (keeping the
       # login) at 320 MiB to leave headroom under the 512 MiB free-plan limit.
-      # This is NOT a guarantee: the guard cannot undo a Chromium spike from a
-      # local browser task, which is why LIAM_VPS_BROWSER=1 below is important.
+      # This is NOT a guarantee: the guard cannot undo a memory spike, which is
+      # why browser work stays on the InstaBox VM below.
       - key: LIAM_MEM_LIMIT_MB
         value: "320"
       - key: LIAM_WA_KEEPALIVE_MS
         value: "25000"
       # Run headless Chromium on the InstaBox VM instead of this container, so
-      # browser tools never starve the WhatsApp connection. Falls back to the
-      # local browser automatically if the VM is unreachable.
+      # browser tools never starve the WhatsApp connection. Once
+      # INSTABOX_API_KEY is configured, a failed VM does not fall back to local
+      # Chromium; it reports the failure and cools the VM route down.
       - key: LIAM_VPS_BROWSER
         value: "1"

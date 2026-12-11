@@ -148,6 +148,57 @@ function sanitizeChromeLocks(rootDir) {
   return removed;
 }
 
+function remoteModifiedMs(res) {
+  try {
+    const raw = res && res.headers && res.headers.get
+      ? res.headers.get("last-modified") : "";
+    const ms = Date.parse(raw || "");
+    return Number.isFinite(ms) ? ms : 0;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function newestSessionMtime(sessionDir) {
+  let newest = 0;
+  let seen = 0;
+  const walk = (dir) => {
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); }
+    catch (e) { return; }
+    for (const entry of entries) {
+      if (++seen > 10000) return;
+      const lower = entry.name.toLowerCase();
+      if (entry.isDirectory()) {
+        if (CACHE_SEGMENTS.has(lower)) continue;
+        if (CACHE_PREFIXES.some((p) => p && lower.startsWith(p))) continue;
+        walk(path.join(dir, entry.name));
+        continue;
+      }
+      try {
+        const stat = fs.statSync(path.join(dir, entry.name));
+        if (stat.mtimeMs > newest) newest = stat.mtimeMs;
+      } catch (e) {}
+    }
+  };
+  walk(sessionDir);
+  return newest;
+}
+
+function pruneRollbacks(file, keep = 3) {
+  const directory = path.dirname(file);
+  const prefix = path.basename(file) + ".old.";
+  let names;
+  try { names = fs.readdirSync(directory); } catch (e) { return; }
+  const rollbacks = names
+    .filter((name) => name.startsWith(prefix))
+    .map((name) => ({ name, stamp: Number(name.slice(prefix.length)) || 0 }))
+    .sort((a, b) => b.stamp - a.stamp);
+  for (const item of rollbacks.slice(Math.max(0, keep))) {
+    try { fs.rmSync(path.join(directory, item.name), { force: true }); } catch (e) {}
+  }
+}
+
 // A profile counts as linked only when the completed-login marker is present and
 // the stored credentials say "registered". Baileys writes creds.json before the
 // phone confirms a code, so creds alone are not proof of a real login.
@@ -362,6 +413,19 @@ async function restoreDb(dataDir) {
       console.log("info: no remote db");
       return { restored: false, reason: res ? `status ${res.status}` : "no response" };
     }
+    // Prefer the newer copy. A redeploy can boot before the last local write
+    // reached Supabase; restoring the older cloud copy then silently loses
+    // memory the host already had on disk.
+    const remoteMs = remoteModifiedMs(res);
+    if (remoteMs) {
+      try {
+        const localMs = fs.statSync(dbFile).mtimeMs;
+        if (localMs > remoteMs + 2000 && looksLikeSqlite(dbFile)) {
+          console.log("info: local db is newer than the cloud copy; keeping local");
+          return { restored: false, skipped: true, reason: "local db is newer" };
+        }
+      } catch (e) {}
+    }
     await downloadToFile(res, tmp, MAX_DB_BYTES);
     if (!looksLikeSqlite(tmp)) throw new Error("remote db is not a SQLite database");
     // the 16-byte magic alone cannot detect a truncated or corrupt cloud copy.
@@ -378,6 +442,7 @@ async function restoreDb(dataDir) {
     }
     fs.renameSync(tmp, dbFile);
     try { fs.chmodSync(dbFile, 0o600); } catch (e) {}
+    pruneRollbacks(dbFile, 3);
     console.log("db restored from Supabase");
     return { restored: true, path: dbFile };
   } catch (e) {
@@ -595,6 +660,16 @@ async function restoreSession(dataDir, sessionDir) {
     if (!res || !res.ok) {
       console.log("info: no remote session archive");
       return { restored: false, reason: res ? `status ${res.status}` : "no response" };
+    }
+    // Restoring an older archive over a profile that has advanced locally can
+    // roll back message keys and log the linked device out. Keep the newer copy.
+    const remoteMs = remoteModifiedMs(res);
+    if (remoteMs && sessionLooksLinked(targetSession)) {
+      const localMs = newestSessionMtime(targetSession);
+      if (localMs > remoteMs + 2000) {
+        console.log("info: local session is newer than the cloud archive; keeping local");
+        return { restored: false, skipped: true, reason: "local session is newer" };
+      }
     }
     fs.mkdirSync(base, { recursive: true });
     await downloadToFile(res, tmp, MAX_ARCHIVE_BYTES);
