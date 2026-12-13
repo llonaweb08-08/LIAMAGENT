@@ -288,15 +288,15 @@ class AgentToolTests(unittest.TestCase):
         self.assertIn("Aunty Rachel", rachel["she_calls"])
         self.assertEqual(agent._person_phone("Aunty Rachel"), "2348083267366")
 
-        mum = agent.ADMS["2349116701379"]
+        mum = agent.ADMS["2348169124004"]
         self.assertEqual(mum["name"], "Mum")
         self.assertIn("mother", mum["is"])
         self.assertIn("ultimate respect", mum["is"])
         for name in ("Mummy", "Mama", "Mommy", "Mum"):
             self.assertIn(name, mum["she_calls"])
-            self.assertEqual(agent._person_phone(name), "2349116701379")
+            self.assertEqual(agent._person_phone(name), "2348169124004")
 
-        for phone in ("2348083267366", "2349116701379"):
+        for phone in ("2348083267366", "2348169124004"):
             prompt = agent._system_prompt(phone, False, False, None)
             self.assertIn("ultimate respect", prompt)
 
