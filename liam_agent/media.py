@@ -189,5 +189,14 @@ def edit_document(path, content) -> str:
 
 
 def transcribe_audio(path) -> str:
-    """Transcribe an inbound voice note."""
-    return liam_google.transcribe_audio(_checked(path))
+    """Transcribe an inbound voice note on the VM's local ASR stack.
+
+    WhatsApp voice notes are OGG/Opus. Sending them to Google's API requires a
+    key this deployment does not have, so the bridge uploads the file to the
+    InstaBox VM and runs the faster-whisper venv that already lives there. The
+    audio never leaves that VM.
+    """
+    source = _checked(path)
+    from ._compat import agent_mod
+    a = agent_mod()
+    return str(a.wa.vps_transcribe(source, sender=a.OWNERS[0]) or "").strip()

@@ -21,6 +21,9 @@ fs.mkdirSync(DATA, { recursive: true });
 fs.copyFileSync(path.join(ROOT, 'whatsapp_bridge.js'), path.join(APP, 'whatsapp_bridge.js'));
 fs.copyFileSync(path.join(ROOT, 'supabase_sync.js'), path.join(APP, 'supabase_sync.js'));
 fs.copyFileSync(path.join(ROOT, 'liam_config.json'), path.join(APP, 'liam_config.json'));
+fs.mkdirSync(path.join(APP, 'scripts'), { recursive: true });
+fs.copyFileSync(path.join(ROOT, 'scripts', 'asr_transcribe.py'),
+  path.join(APP, 'scripts', 'asr_transcribe.py'));
 
 // Minimal Baileys stub so requiring the bridge never touches a real session.
 const baileysStubDir = path.join(APP, 'node_modules', '@whiskeysockets', 'baileys');
@@ -65,7 +68,10 @@ fs.writeFileSync(path.join(baileysStubDir, 'index.js'), [
 ].join('\n'));
 
 const BRIDGE = path.join(APP, 'whatsapp_bridge.js');
+const OWNER = '2347035634340';
 const calls = [];
+const uploads = [];
+const execs = [];
 let server;
 let activeBridge = null;
 let scenario;
@@ -99,12 +105,30 @@ before(async () => {
   server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     calls.push(req.method + ' ' + url.pathname);
-    req.resume();
     const p = url.pathname;
+    if (req.method === 'POST' && /\/exec$/.test(p)) {
+      // Keep the command so the transcription test can assert the VM is asked
+      // to use faster-whisper, not Google.
+      const chunks = [];
+      req.on('data', (chunk) => chunks.push(chunk));
+      req.on('end', () => {
+        execs.push(Buffer.concat(chunks).toString('utf8'));
+        send(res, scenario.execStatus, scenario.execBody);
+      });
+      return;
+    }
+    if (req.method === 'PUT' && /\/files$/.test(p)) {
+      uploads.push({
+        path: url.searchParams.get('path'),
+        bytes: Number(req.headers['content-length'] || 0),
+      });
+      req.resume();
+      return send(res, 200, { ok: true });
+    }
+    req.resume();
     if (req.method === 'GET' && p === '/v1/machines') return send(res, scenario.listStatus, scenario.listBody);
     if (req.method === 'POST' && p === '/v1/machines') return send(res, scenario.createStatus, scenario.createBody);
     if (req.method === 'GET' && p.startsWith('/v1/operations/')) return send(res, scenario.opStatus, scenario.opBody);
-    if (req.method === 'POST' && /\/exec$/.test(p)) return send(res, scenario.execStatus, scenario.execBody);
     if (req.method === 'GET' && /^\/v1\/machines\/[^/]+$/.test(p)) return send(res, scenario.infoStatus, scenario.infoBody);
     return send(res, 404, { error: { code: 'not_found', message: 'no such route' } });
   });
@@ -124,11 +148,11 @@ async function unloadBridge() {
   try {
     if (bridge.server) {
       if (bridge.server.closeAllConnections) bridge.server.closeAllConnections();
-      if (bridge.server.listening) {
-        const closed = once(bridge.server, 'close');
-        bridge.server.close();
-        await closed;
-      }
+      // A fast test can unload the bridge before listen() has bound the port.
+      // close() still cancels the pending listen (and calls back with
+      // ERR_SERVER_NOT_RUNNING), so never skip it just because listening is
+      // false yet -- otherwise the later bind leaks a server handle.
+      await new Promise((resolve) => bridge.server.close(() => resolve()));
     }
   } catch (e) {}
 }
@@ -230,6 +254,80 @@ test('a non-zero exit code and a timeout are reported in the exec output', async
   scenario.execBody = { exitCode: 1, stdout: '', stderr: '', timedOut: true };
   const timedOut = await bridge.instaboxExec('sleep 999');
   assert.match(timedOut, /command timed out/);
+});
+
+test('vps_transcribe uploads the voice note and returns the local transcript', async () => {
+  scenario = defaultScenario();
+  scenario.execBody = { exitCode: 0, stdout: 'hello from whisper\n', stderr: '' };
+  const bridge = await loadBridge('account-machine');
+  const media = path.join(DATA, 'media');
+  fs.mkdirSync(media, { recursive: true });
+  const voice = path.join(media, 'voice-note.ogg');
+  const audio = Buffer.concat([Buffer.from('OggS'), Buffer.alloc(2048, 7)]);
+  fs.writeFileSync(voice, audio);
+  uploads.length = 0;
+  execs.length = 0;
+
+  const out = await bridge.handleAction({
+    action: 'vps_transcribe', path: voice, sender: OWNER,
+  });
+
+  assert.equal(out, 'hello from whisper');
+  assert.equal(uploads.length, 2, 'the audio and the ASR script are uploaded');
+  const uploadedAudio = uploads.find((u) => String(u.path).endsWith('.ogg'));
+  const uploadedScript = uploads.find((u) => String(u.path).endsWith('.py'));
+  assert.ok(uploadedAudio, 'the voice note is uploaded');
+  assert.equal(uploadedAudio.bytes, audio.length, 'the whole audio file is uploaded');
+  assert.ok(uploadedScript && uploadedScript.bytes > 100, 'the ASR script is uploaded');
+  assert.ok(calls.includes('POST /v1/machines/account-machine/exec'));
+
+  const command = execs[execs.length - 1];
+  assert.match(command, /faster_whisper/);
+  assert.match(command, /asr_transcribe|liam_asr_/);
+  assert.doesNotMatch(command, /google/i);
+  assert.match(command, /trap 'rm -f/, 'the remote audio and script are cleaned up');
+});
+
+test('vps_transcribe rejects audio outside media and unsupported files', async () => {
+  scenario = defaultScenario();
+  const bridge = await loadBridge('account-machine');
+  const media = path.join(DATA, 'media');
+  fs.mkdirSync(media, { recursive: true });
+  fs.writeFileSync(path.join(media, 'empty.ogg'), '');
+  fs.writeFileSync(path.join(media, 'notes.txt'), 'not audio');
+  uploads.length = 0;
+
+  await assert.rejects(
+    () => bridge.handleAction({ action: 'vps_transcribe', path: path.join(ROOT, 'agent.py'), sender: OWNER }),
+    /outside the media directory/);
+  await assert.rejects(
+    () => bridge.handleAction({ action: 'vps_transcribe', path: path.join(media, 'missing.ogg'), sender: OWNER }),
+    /audio file not found/);
+  await assert.rejects(
+    () => bridge.handleAction({ action: 'vps_transcribe', path: path.join(media, 'empty.ogg'), sender: OWNER }),
+    /audio file is empty/);
+  await assert.rejects(
+    () => bridge.handleAction({ action: 'vps_transcribe', path: path.join(media, 'notes.txt'), sender: OWNER }),
+    /unsupported audio file/);
+  assert.equal(uploads.length, 0, 'nothing is uploaded for a rejected path');
+});
+
+test('vps_transcribe is owner-only', async () => {
+  scenario = defaultScenario();
+  const bridge = await loadBridge('account-machine');
+  const media = path.join(DATA, 'media');
+  fs.mkdirSync(media, { recursive: true });
+  const voice = path.join(media, 'owner-only.ogg');
+  fs.writeFileSync(voice, 'OggS');
+  uploads.length = 0;
+
+  await assert.rejects(
+    () => bridge.handleAction({ action: 'vps_transcribe', path: voice, sender: '2348000000000' }),
+    /only the owner can do that/);
+  await assert.rejects(
+    () => bridge.handleAction({ action: 'vps_transcribe', path: voice }),
+    /missing sender context/);
+  assert.equal(uploads.length, 0, 'a non-owner cannot upload audio to the VM');
 });
 
 after(async () => {

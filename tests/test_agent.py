@@ -1038,7 +1038,8 @@ class UrlSafetyTests(unittest.TestCase):
                 agent._safe_url("https://does-not-exist.example/")
 
     def test_screenshot_checks_subprocess_exit_code(self):
-        with mock.patch.object(agent, "_safe_url", return_value="https://example.com"), \
+        with mock.patch.object(agent.integrations, "_safe_url",
+                               return_value="https://example.com"), \
                 mock.patch.object(agent.subprocess, "run",
                                   return_value=types.SimpleNamespace(returncode=1)), \
                 mock.patch.object(agent.wa, "send_image") as send:
@@ -1051,7 +1052,8 @@ class UrlSafetyTests(unittest.TestCase):
             Path(cmd[-2]).write_bytes(b"PNG")
             return types.SimpleNamespace(returncode=0)
 
-        with mock.patch.object(agent, "_safe_url", return_value="https://example.com"), \
+        with mock.patch.object(agent.integrations, "_safe_url",
+                               return_value="https://example.com"), \
                 mock.patch.object(agent.subprocess, "run", side_effect=fake_run), \
                 mock.patch.object(agent.wa, "send_image", return_value="sent") as send:
             self.assertEqual(agent.screenshot("2347", "https://example.com"), "sent")
@@ -1340,9 +1342,11 @@ class MediaDocumentTests(unittest.TestCase):
     def test_transcribe_audio_only_reads_allowed_files(self):
         voice = self.media / "voice.ogg"
         voice.write_bytes(b"OggS")
-        with mock.patch.object(liam_google, "transcribe_audio", return_value="hi") as transcribe:
+        with mock.patch.object(wa, "vps_transcribe", return_value="hi") as transcribe, \
+                mock.patch.object(liam_google, "transcribe_audio",
+                                  side_effect=AssertionError("google STT must not be used")):
             self.assertEqual(agent_media.transcribe_audio(voice), "hi")
-        transcribe.assert_called_once_with(os.path.realpath(voice))
+        transcribe.assert_called_once_with(os.path.realpath(voice), sender=OWNER)
         with self.assertRaises(ValueError):
             agent_media.transcribe_audio(ROOT / "agent.py")
 

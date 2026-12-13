@@ -169,6 +169,11 @@ def vps_exec(command: str, timeout: int = 120, cwd: str = "",
         http_timeout=max(30, seconds + 30))
 
 
+def vps_transcribe(path: str, sender: str | None = None) -> str:
+    """Transcribe an inbound voice note with the VM's local ASR stack."""
+    return _post("vps_transcribe", path=path, sender=sender, http_timeout=680)
+
+
 def vps_upload(path: str, data: str, sender: str | None = None,
                chat: str | None = None, group: bool = False) -> str:
     """Copy base64 bytes to an absolute path on the InstaBox VM (owner only)."""

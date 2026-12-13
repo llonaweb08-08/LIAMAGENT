@@ -3071,7 +3071,7 @@ async function instaboxEnsureRunning(id) {
 // here also protects the browser/screenshot defaults (900/1800).
 const INSTABOX_EXEC_MAX_SECONDS = 600;
 
-async function instaboxExec(command, timeoutSeconds = 120, cwd = "") {
+async function instaboxExecRaw(command, timeoutSeconds = 120, cwd = "") {
   const text = String(command || "").trim();
   if (!text) throw new BadRequest("command is empty");
   if (text.length > 8000) throw new BadRequest("command is too long");
@@ -3100,10 +3100,20 @@ async function instaboxExec(command, timeoutSeconds = 120, cwd = "") {
     throw new BadRequest(
       `InstaBox HTTP ${data.status}${code}${detail ? ": " + detail : ""}`);
   }
-  const out = [data.stdout, data.stderr].filter((v) => v != null && String(v).length).join("\n");
-  const exit = data.exitCode != null ? data.exitCode : (data.exit_code != null ? data.exit_code : "?");
+  return {
+    stdout: data.stdout == null ? "" : String(data.stdout),
+    stderr: data.stderr == null ? "" : String(data.stderr),
+    exitCode: data.exitCode != null ? data.exitCode : (data.exit_code != null ? data.exit_code : null),
+    timedOut: !!data.timedOut,
+  };
+}
+
+async function instaboxExec(command, timeoutSeconds = 120, cwd = "") {
+  const result = await instaboxExecRaw(command, timeoutSeconds, cwd);
+  const out = [result.stdout, result.stderr].filter((v) => v.length).join("\n");
+  const exit = result.exitCode != null ? result.exitCode : "?";
   let textOut = `exit=${exit}\n${out || "(no output)"}`;
-  if (data.timedOut) textOut = "command timed out\n" + textOut;
+  if (result.timedOut) textOut = "command timed out\n" + textOut;
   return textOut.length > 8000 ? textOut.slice(0, 8000) + "\n… [truncated]" : textOut;
 }
 
@@ -3246,6 +3256,37 @@ function assertOutbox(value) {
   if (!stat.isFile()) throw new BadRequest("not a file");
   if (stat.size <= 0 || stat.size > MAX_MEDIA) throw new BadRequest("file is empty or too large");
   return real;
+}
+
+const ASR_AUDIO_EXTS = new Set([
+  ".ogg", ".opus", ".oga", ".wav", ".mp3", ".m4a", ".aac", ".flac",
+]);
+
+// Inbound audio lives in MEDIA_DIR; the owner-only transcribe tool may also be
+// pointed at an audio file already created in the outbox. Never read anywhere
+// else, and keep the upload inside InstaBox's 8 MB file limit.
+function assertInboundAudio(value) {
+  const candidate = path.resolve(String(value || ""));
+  let real;
+  try { real = fs.realpathSync(candidate); } catch (e) { throw new BadRequest("audio file not found"); }
+  const roots = [MEDIA_DIR, OUTBOX_DIR].map((root) => {
+    try { return fs.realpathSync(root); } catch (e) { return path.resolve(root); }
+  });
+  if (!roots.some((root) => real === root || real.startsWith(root + path.sep))) {
+    throw new BadRequest("audio file is outside the media directory");
+  }
+  const stat = fs.statSync(real);
+  if (!stat.isFile()) throw new BadRequest("not a file");
+  if (stat.size <= 0) throw new BadRequest("audio file is empty");
+  if (stat.size > INSTABOX_FILE_MAX) throw new BadRequest("audio file is too large");
+  if (!ASR_AUDIO_EXTS.has(path.extname(real).toLowerCase())) {
+    throw new BadRequest("unsupported audio file");
+  }
+  return real;
+}
+
+function shellQuote(value) {
+  return "'" + String(value).replace(/'/g, "'\\''") + "'";
 }
 
 function audioMime(provided, file) {
@@ -3431,6 +3472,77 @@ async function handleAction(d, ctx = {}) {
       throw new BadRequest(`owner approval required (request ${p.id}) — I've asked the owner`);
     }
     return instaboxExec(d.command, d.timeout, d.cwd);
+  }
+
+  if (action === "vps_transcribe") {
+    // Local voice-note transcription on the VM. The bridge owns the audio on
+    // disk here, so it uploads directly instead of pushing megabytes through
+    // the 64 KB tool-endpoint body limit.
+    assertOwner(d);
+    const file = assertInboundAudio(d.path);
+    const scriptPath = path.join(__dirname, "scripts", "asr_transcribe.py");
+    let script;
+    try { script = fs.readFileSync(scriptPath, "utf8"); }
+    catch (e) { throw new BadRequest("the local ASR script is missing from this deploy"); }
+    const model = String(process.env.LIAM_WHISPER_MODEL || "").trim();
+    if (model && !/^[A-Za-z0-9._/-]{1,120}$/.test(model)) {
+      throw new BadRequest("LIAM_WHISPER_MODEL contains invalid characters");
+    }
+    const configuredPython = String(process.env.LIAM_ASR_PYTHON || "").trim();
+    if (configuredPython && !configuredPython.startsWith("/")) {
+      throw new BadRequest("LIAM_ASR_PYTHON must be an absolute path");
+    }
+    const id = crypto.randomBytes(8).toString("hex");
+    const ext = path.extname(file).toLowerCase() || ".ogg";
+    const remoteAudio = `/data/home/liam/asr/${id}${ext}`;
+    const remoteScript = `/data/home/liam/asr/liam_asr_${id}.py`;
+    const interpreters = [
+      configuredPython ? shellQuote(configuredPython) : "",
+      '"$HOME/.venv-asr/bin/python"',
+      '"$HOME/venv-asr/bin/python"',
+      "/data/home/liam/.venv-asr/bin/python",
+      "/data/home/liam/venv-asr/bin/python",
+      "/data/home/.venv-asr/bin/python",
+      "/opt/venv-asr/bin/python",
+    ].filter(Boolean);
+    const choose = [
+      'PY=""',
+      `for c in ${interpreters.join(" ")}; do`,
+      '  if [ -x "$c" ] && "$c" -c "import faster_whisper" >/dev/null 2>&1; then PY="$c"; break; fi',
+      'done',
+      'if [ -z "$PY" ] && command -v python3 >/dev/null 2>&1 && python3 -c "import faster_whisper" >/dev/null 2>&1; then PY="$(command -v python3)"; fi',
+      'if [ -z "$PY" ]; then echo "no Python with faster-whisper found on the VM" >&2; exit 3; fi',
+    ].join("; ");
+    const run = model
+      ? `LIAM_WHISPER_MODEL=${shellQuote(model)} "$PY" "$script" "$audio"`
+      : '"$PY" "$script" "$audio"';
+    const command = [
+      `audio=${shellQuote(remoteAudio)}`,
+      `script=${shellQuote(remoteScript)}`,
+      `trap 'rm -f "$audio" "$script"' EXIT`,
+      choose,
+      run,
+    ].join("; ");
+    try {
+      await instaboxUpload(remoteAudio, fs.readFileSync(file));
+      await instaboxUpload(remoteScript, Buffer.from(script, "utf8"));
+    } catch (e) {
+      await instaboxExecRaw(
+        `rm -f ${shellQuote(remoteAudio)} ${shellQuote(remoteScript)}`, 60
+      ).catch(() => {});
+      throw e;
+    }
+    const result = await instaboxExecRaw(command, 600);
+    if (result.timedOut) throw new BadRequest("local transcription timed out");
+    if (result.exitCode !== 0) {
+      const detail = String(result.stderr || result.stdout || "")
+        .trim().split("\n").slice(-3).join(" ").slice(0, 400);
+      throw new BadRequest(
+        `local transcription failed${detail ? ": " + detail : " (exit " + result.exitCode + ")"}`);
+    }
+    const transcript = String(result.stdout || "").trim();
+    console.log(`info: local transcription finished (${transcript.length} chars)`);
+    return transcript.slice(0, 12000);
   }
 
   if (action === "vps_upload" || action === "vps_download") {
