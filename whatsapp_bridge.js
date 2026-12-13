@@ -5211,6 +5211,11 @@ server.on("clientError", (err, socket) => {
   try { socket.end("HTTP/1.1 400 Bad Request\r\n\r\n"); } catch (e) {}
 });
 
+// vps_exec and vps_transcribe may use the full InstaBox exec cap (600s). Node
+// closes a request after 300s by default, which would kill a slow local
+// transcription before the VM answers.
+server.requestTimeout = (INSTABOX_EXEC_MAX_SECONDS + 120) * 1000;
+
 const HOST = process.env.HOST || "0.0.0.0";
 server.listen(PORT, HOST, () => {
   const address = server.address();

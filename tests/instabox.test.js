@@ -173,6 +173,8 @@ test('a stale InstaBox machine id is ignored and the account machine is used', a
   const out = await bridge.instaboxExec('echo hi');
   assert.match(out, /exit=0/);
   assert.match(out, /hello from the VM/);
+  assert.ok(bridge.server.requestTimeout >= 700000,
+    'long VM operations are not cut off by the 300s default');
   assert.ok(calls.includes('GET /v1/machines'), 'the account machine list is consulted');
   assert.ok(calls.includes('POST /v1/machines/account-machine/exec'), 'the exec targets the account machine');
   assert.ok(!calls.some((c) => c.includes('stale-machine')), 'the stale machine is never used');
